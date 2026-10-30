@@ -48,8 +48,11 @@ class Engine {
     // Throws std::runtime_error if the record on the device fails its CRC.
     [[nodiscard]] std::optional<std::string> get(std::string_view key) const;
 
-    // Append a tombstone. Returns false and writes nothing when `key` is absent.
+    // Delete. Appends a tombstone and drops the key from the index. Returns false
+    // and writes nothing when `key` is absent. `delete` is a C++ keyword, so the
+    // operation is `erase`; `del` is the same function.
     [[nodiscard]] bool erase(std::string_view key);
+    [[nodiscard]] bool del(std::string_view key) { return erase(key); }
 
     // Durability across crash. Not required for Get to observe Put.
     void flush();

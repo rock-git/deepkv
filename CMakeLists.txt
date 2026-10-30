@@ -58,6 +58,13 @@ set_target_properties(deepkv_shared PROPERTIES
 add_library(deepkv::deepkv ALIAS deepkv)
 add_library(deepkv::shared ALIAS deepkv_shared)
 
+add_executable(deepkv_bench bench/deepkv_bench.cpp)
+target_link_libraries(deepkv_bench PRIVATE deepkv)
+target_compile_options(deepkv_bench PRIVATE -Wall -Wextra -Wpedantic -Werror)
+if(DEEPKV_ENABLE_CLANG_TIDY)
+    set_target_properties(deepkv_bench PROPERTIES CXX_CLANG_TIDY "${DEEPKV_CLANG_TIDY}")
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
     include(FetchContent)
@@ -81,4 +88,6 @@ if(BUILD_TESTING)
 
     include(GoogleTest)
     gtest_discover_tests(deepkv_tests PROPERTIES TIMEOUT 60)
+    add_test(NAME deepkv_bench_smoke COMMAND deepkv_bench --records 100 --ops 100 --value-bytes 32)
+    set_tests_properties(deepkv_bench_smoke PROPERTIES TIMEOUT 60)
 endif()

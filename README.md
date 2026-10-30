@@ -14,4 +14,20 @@ ctest --test-dir build --output-on-failure
 
 Requires CMake 3.20+, Ninja, and a C++20 compiler. GoogleTest is fetched at configure time.
 
-`deepkv` is the static library and `deepkv_shared` is the shared library (both output `libdeepkv`). `-DDEEPKV_ENABLE_SANITIZERS=ON` and `-DDEEPKV_ENABLE_CLANG_TIDY=ON` are reserved for CI. The block API is synchronous.
+`deepkv` is the static library and `deepkv_shared` is the shared library (both output `libdeepkv`). `-DDEEPKV_ENABLE_SANITIZERS=ON` and `-DDEEPKV_ENABLE_CLANG_TIDY=ON` are reserved for CI. The block API is synchronous. Delete is `Engine::erase` (`delete` is a keyword); `Engine::del` is the same call.
+
+## Benchmark
+
+`deepkv_bench` is a small YCSB-style subset on the file backend: load N keys, then a 50/50 read/update run. `ctest` runs a 100-record smoke of the same binary.
+
+```bash
+cmake --build build --target deepkv_bench
+./build/deepkv_bench --records 100000 --ops 100000 --value-bytes 128
+```
+
+Optional fio baseline on a file of similar size. That measures the filesystem, not the KV engine:
+
+```bash
+fio --name=deepkv-baseline --filename=/tmp/deepkv-fio.img --size=64M \
+  --rw=randrw --rwmixread=50 --bs=128 --iodepth=1 --ioengine=psync --direct=0
+```
