@@ -16,6 +16,8 @@ set(DEEPKV_SOURCES
     src/record.cpp
     src/superblock.cpp
     src/segment.cpp
+    src/file_io_queue.cpp
+    src/log_engine.cpp
     src/engine.cpp
 )
 
@@ -25,6 +27,7 @@ function(deepkv_configure target)
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     )
     target_compile_features(${target} PUBLIC cxx_std_20)
+    target_link_libraries(${target} PUBLIC Threads::Threads)
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
     if(DEEPKV_ENABLE_SANITIZERS)
         target_compile_options(${target} PUBLIC
@@ -39,6 +42,8 @@ endfunction()
 if(DEEPKV_ENABLE_CLANG_TIDY)
     find_program(DEEPKV_CLANG_TIDY clang-tidy REQUIRED)
 endif()
+
+find_package(Threads REQUIRED)
 
 add_library(deepkv STATIC ${DEEPKV_SOURCES})
 deepkv_configure(deepkv)
@@ -79,7 +84,7 @@ if(BUILD_TESTING)
     set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(googletest)
 
-    add_executable(deepkv_tests tests/deepkv_test.cpp)
+    add_executable(deepkv_tests tests/deepkv_test.cpp tests/reactor_test.cpp)
     target_link_libraries(deepkv_tests PRIVATE deepkv GTest::gtest_main)
     target_compile_options(deepkv_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
     if(DEEPKV_ENABLE_CLANG_TIDY)
