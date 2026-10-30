@@ -11,8 +11,11 @@ option(DEEPKV_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSa
 option(DEEPKV_ENABLE_CLANG_TIDY "Run clang-tidy on deepkv targets" OFF)
 
 set(DEEPKV_SOURCES
+    src/crc32.cpp
     src/file_block_device.cpp
     src/record.cpp
+    src/superblock.cpp
+    src/segment.cpp
     src/engine.cpp
 )
 
