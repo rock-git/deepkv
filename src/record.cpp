@@ -1,41 +1,13 @@
 #include "deepkv/record.hpp"
 
+#include "deepkv/crc32.hpp"
+#include "le.hpp"
+
 #include <cstring>
 #include <stdexcept>
 
 namespace deepkv {
 namespace {
-
-void store_u32(std::byte* dst, uint32_t value) {
-    dst[0] = static_cast<std::byte>(value & 0xffu);
-    dst[1] = static_cast<std::byte>((value >> 8) & 0xffu);
-    dst[2] = static_cast<std::byte>((value >> 16) & 0xffu);
-    dst[3] = static_cast<std::byte>((value >> 24) & 0xffu);
-}
-
-uint32_t load_u32(const std::byte* src) {
-    return static_cast<uint32_t>(std::to_integer<unsigned char>(src[0])) |
-           (static_cast<uint32_t>(std::to_integer<unsigned char>(src[1])) << 8) |
-           (static_cast<uint32_t>(std::to_integer<unsigned char>(src[2])) << 16) |
-           (static_cast<uint32_t>(std::to_integer<unsigned char>(src[3])) << 24);
-}
-
-// ISO-HDLC / zlib polynomial, reflected. Bit-at-a-time is enough for Phase 0
-// (values are at most 1 MiB and the engine is single-threaded).
-uint32_t crc32(const std::byte* data, size_t len) {
-    uint32_t crc = 0xffffffffu;
-    for (size_t i = 0; i < len; ++i) {
-        crc ^= static_cast<uint32_t>(std::to_integer<unsigned char>(data[i]));
-        for (int bit = 0; bit < 8; ++bit) {
-            const uint32_t lsb = crc & 1u;
-            crc >>= 1;
-            if (lsb != 0) {
-                crc ^= 0xedb88320u;
-            }
-        }
-    }
-    return ~crc;
-}
 
 void validate(std::string_view key, std::string_view value, uint32_t flags) {
     if (key.empty() || key.size() > kMaxKeySize) {
@@ -87,7 +59,7 @@ void encode_record(std::span<std::byte> dest,
     store_u32(dest.data() + 16, flags);
     copy_bytes(dest.data() + kRecordHeaderBytes, key.data(), key.size());
     copy_bytes(dest.data() + kRecordHeaderBytes + key.size(), value.data(), value.size());
-    const uint32_t sum = crc32(dest.data() + 8, total - 8);
+    const uint32_t sum = crc32(std::span<const std::byte>(dest.data() + 8, total - 8));
     store_u32(dest.data() + 4, sum);
 }
 
@@ -110,7 +82,7 @@ DecodeStatus decode_record(std::span<const std::byte> buffer, Record& out, std::
     if (buffer.size() < total) {
         return DecodeStatus::kCorrupt;
     }
-    const uint32_t actual = crc32(buffer.data() + 8, total - 8);
+    const uint32_t actual = crc32(std::span<const std::byte>(buffer.data() + 8, total - 8));
     if (actual != header.crc) {
         return DecodeStatus::kCorrupt;
     }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "deepkv/block_device.hpp"
+#include "deepkv/superblock.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -11,17 +12,29 @@
 
 namespace deepkv {
 
+inline constexpr uint64_t kDefaultSegmentSize = 2ull << 20;
+
 // Single-threaded Bitcask-style engine.
 //
-// Put and Erase append a CRC'd record and update an in-memory map of
-// key -> {offset, length}. Get reads that record back. The constructor
-// replays the log from the start of the device and rebuilds the map.
-// There is no GC, compaction, or locking.
+// The device starts with a dual-slot superblock and then fixed-size segments.
+// Put and Erase append a CRC'd record inside the active segment and update an
+// in-memory map of key -> {offset, length}. Get reads that record back.
+//
+// The constructor loads the newest valid superblock (or formats a blank
+// device) and replays every segment. A torn tail — a bad record with only
+// zeros after it — is discarded so the next Put overwrites it. A bad record
+// with committed data after it fails open. There is no GC or locking.
 //
 // The engine does not own `device`. The device must outlive the engine.
 class Engine {
  public:
-    explicit Engine(BlockDevice& device);
+    struct Options {
+        // Used only when formatting a blank device. Ignored if a superblock exists.
+        uint64_t segment_size = kDefaultSegmentSize;
+    };
+
+    explicit Engine(BlockDevice& device, Options options);
+    explicit Engine(BlockDevice& device) : Engine(device, Options{}) {}
 
     Engine(const Engine&) = delete;
     Engine& operator=(const Engine&) = delete;
@@ -54,11 +67,23 @@ class Engine {
         }
     };
 
+    void recover(const Options& options);
+    void format(const Options& options);
     void replay();
     void append(std::string_view key, std::string_view value, uint32_t flags);
+    void ensure_room(std::size_t needed);
+    void open_segment(uint64_t segment_id);
+    [[nodiscard]] uint64_t segment_count() const;
+    [[nodiscard]] uint64_t segment_base(uint64_t segment_id) const;
+    [[nodiscard]] bool next_segment_committed(uint64_t segment_id) const;
+    [[nodiscard]] bool is_zero_range(uint64_t begin, uint64_t end) const;
+    void zero_range(uint64_t begin, uint64_t end);
 
     BlockDevice& device_;
-    uint64_t tail_ = 0;
+    Superblock superblock_{};
+    uint64_t active_segment_ = 0;
+    uint64_t append_offset_ = 0;
+    bool have_append_point_ = false;
     std::unordered_map<std::string, IndexEntry, Hasher, std::equal_to<>> index_;
 };
 
