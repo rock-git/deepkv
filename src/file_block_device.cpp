@@ -47,6 +47,35 @@ void read_full(int fd, uint64_t offset, void* buf, size_t length) {
     }
 }
 
+void fsync_fd(int fd, const char* what) {
+    while (::fsync(fd) != 0) {
+        if (errno == EINTR) {
+            continue;
+        }
+        throw std::system_error(errno, std::generic_category(), what);
+    }
+}
+
+// Directory entry durability. fsync(file) does not persist the name in the parent.
+void fsync_parent_directory(const std::filesystem::path& path) {
+    const std::filesystem::path parent = path.parent_path().empty() ? std::filesystem::path(".") : path.parent_path();
+    const int dirfd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dirfd < 0) {
+        throw std::system_error(errno, std::generic_category(), "deepkv: open parent directory");
+    }
+    try {
+        fsync_fd(dirfd, "deepkv: fsync parent directory");
+    } catch (...) {
+        ::close(dirfd);
+        throw;
+    }
+    ::close(dirfd);
+}
+
+bool fallocate_unsupported(int rc) {
+    return rc == EOPNOTSUPP || rc == ENOSYS || rc == ENOTSUP;
+}
+
 void write_full(int fd, uint64_t offset, const void* buf, size_t length) {
     const auto* in = static_cast<const std::byte*>(buf);
     size_t done = 0;
@@ -84,6 +113,8 @@ FileBlockDevice::FileBlockDevice(std::filesystem::path path, uint64_t create_siz
             }
             preallocate(create_size);
             size_ = create_size;
+            fsync_fd(fd_, "deepkv: fsync");
+            fsync_parent_directory(path_);
         } else {
             struct stat st {};
             if (::fstat(fd_, &st) != 0) {
@@ -174,14 +205,18 @@ void FileBlockDevice::preallocate(uint64_t bytes) {
     if (bytes > static_cast<uint64_t>(std::numeric_limits<off_t>::max())) {
         throw std::invalid_argument("deepkv: create_size does not fit in off_t");
     }
-    // posix_fallocate returns an errno value, and 0 on success. A sparse
-    // ftruncate is the documented fallback when the filesystem cannot reserve
-    // blocks (common on some overlay mounts used in CI).
+    // posix_fallocate returns an error number and does not set errno. Fall back
+    // to a sparse file only when the filesystem has no fallocate; ENOSPC and
+    // other failures must surface.
     const int rc = ::posix_fallocate(fd_, 0, static_cast<off_t>(bytes));
-    if (rc != 0) {
-        if (::ftruncate(fd_, static_cast<off_t>(bytes)) != 0) {
-            throw std::system_error(errno, std::generic_category(), "deepkv: allocate device file");
-        }
+    if (rc == 0) {
+        return;
+    }
+    if (!fallocate_unsupported(rc)) {
+        throw std::system_error(rc, std::generic_category(), "deepkv: posix_fallocate");
+    }
+    if (::ftruncate(fd_, static_cast<off_t>(bytes)) != 0) {
+        throw std::system_error(errno, std::generic_category(), "deepkv: ftruncate");
     }
 }
 

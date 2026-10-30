@@ -10,9 +10,9 @@ namespace deepkv {
 // File-backed BlockDevice for CI and local development (no NVMe, no SPDK).
 //
 // If `path` does not exist, it is created and sized to `create_size` bytes
-// (posix_fallocate, or a sparse file via ftruncate when fallocate is
-// unavailable). An existing file is opened at its current length and is never
-// truncated, so a restarted engine can replay it.
+// (posix_fallocate, or a sparse ftruncate only when fallocate is unsupported).
+// The new directory entry is fsynced. An existing file is opened at its current
+// length and is never truncated, so a restarted engine can replay it.
 class FileBlockDevice final : public BlockDevice {
  public:
     FileBlockDevice(std::filesystem::path path, uint64_t create_size);

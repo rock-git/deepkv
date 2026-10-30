@@ -61,11 +61,13 @@ add_library(deepkv::shared ALIAS deepkv_shared)
 include(CTest)
 if(BUILD_TESTING)
     include(FetchContent)
-    FetchContent_Declare(
-        googletest
-        URL https://github.com/google/googletest/archive/refs/tags/v1.15.2.tar.gz
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-    )
+    # DOWNLOAD_EXTRACT_TIMESTAMP exists only in CMake 3.24+. Guard it so 3.20
+    # still configures; newer CMake would otherwise warn on every extract.
+    set(_deepkv_gtest_args URL https://github.com/google/googletest/archive/refs/tags/v1.15.2.tar.gz)
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.24")
+        list(APPEND _deepkv_gtest_args DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    endif()
+    FetchContent_Declare(googletest ${_deepkv_gtest_args})
     set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
     set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(googletest)
