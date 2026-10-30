@@ -1,0 +1,79 @@
+cmake_minimum_required(VERSION 3.20)
+
+project(deepkv VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Hooks for a later CI job. Off by default so a plain configure stays quiet.
+option(DEEPKV_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(DEEPKV_ENABLE_CLANG_TIDY "Run clang-tidy on deepkv targets" OFF)
+
+set(DEEPKV_SOURCES
+    src/file_block_device.cpp
+    src/record.cpp
+    src/engine.cpp
+)
+
+# Usage requirements shared by the static and shared libraries.
+function(deepkv_configure target)
+    target_include_directories(${target} PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    )
+    target_compile_features(${target} PUBLIC cxx_std_20)
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    if(DEEPKV_ENABLE_SANITIZERS)
+        target_compile_options(${target} PUBLIC
+            -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(${target} PUBLIC -fsanitize=address,undefined)
+    endif()
+    if(DEEPKV_ENABLE_CLANG_TIDY)
+        set_target_properties(${target} PROPERTIES CXX_CLANG_TIDY "${DEEPKV_CLANG_TIDY}")
+    endif()
+endfunction()
+
+if(DEEPKV_ENABLE_CLANG_TIDY)
+    find_program(DEEPKV_CLANG_TIDY clang-tidy REQUIRED)
+endif()
+
+add_library(deepkv STATIC ${DEEPKV_SOURCES})
+deepkv_configure(deepkv)
+set_target_properties(deepkv PROPERTIES
+    OUTPUT_NAME deepkv
+    POSITION_INDEPENDENT_CODE ON
+)
+
+add_library(deepkv_shared SHARED ${DEEPKV_SOURCES})
+deepkv_configure(deepkv_shared)
+set_target_properties(deepkv_shared PROPERTIES
+    OUTPUT_NAME deepkv
+    SOVERSION ${PROJECT_VERSION_MAJOR}
+    VERSION ${PROJECT_VERSION}
+)
+
+add_library(deepkv::deepkv ALIAS deepkv)
+add_library(deepkv::shared ALIAS deepkv_shared)
+
+include(CTest)
+if(BUILD_TESTING)
+    include(FetchContent)
+    FetchContent_Declare(
+        googletest
+        URL https://github.com/google/googletest/archive/refs/tags/v1.15.2.tar.gz
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    )
+    set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
+    set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(googletest)
+
+    add_executable(deepkv_tests tests/deepkv_test.cpp)
+    target_link_libraries(deepkv_tests PRIVATE deepkv GTest::gtest_main)
+    target_compile_options(deepkv_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    if(DEEPKV_ENABLE_CLANG_TIDY)
+        set_target_properties(deepkv_tests PROPERTIES CXX_CLANG_TIDY "${DEEPKV_CLANG_TIDY}")
+    endif()
+
+    include(GoogleTest)
+    gtest_discover_tests(deepkv_tests PROPERTIES TIMEOUT 60)
+endif()
