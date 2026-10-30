@@ -1,298 +1,256 @@
 #include "deepkv/engine.hpp"
 
-#include "deepkv/record.hpp"
-#include "deepkv/segment.hpp"
+#include "deepkv/file_io_queue.hpp"
 
-#include <algorithm>
-#include <array>
+#include <condition_variable>
+#include <functional>
+#include <future>
+#include <mutex>
+#include <queue>
 #include <stdexcept>
-#include <string>
+#include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
 namespace deepkv {
 namespace {
 
-constexpr uint64_t kMinSegmentSize = kSegmentHeaderBytes + kRecordHeaderBytes + 1;
+// Byte window over a shared device. Each reactor's log starts at offset 0 of its window.
+class SliceDevice final : public BlockDevice {
+ public:
+    SliceDevice(BlockDevice& parent, uint64_t base, uint64_t length) : parent_(parent), base_(base), length_(length) {}
 
-[[noreturn]] void corrupt(const std::string& why) {
-    throw std::runtime_error("deepkv: " + why);
+    void read(uint64_t offset, void* buf, size_t length) const override {
+        ensure_open();
+        check(offset, length);
+        parent_.read(base_ + offset, buf, length);
+    }
+
+    void write(uint64_t offset, const void* buf, size_t length) override {
+        ensure_open();
+        check(offset, length);
+        parent_.write(base_ + offset, buf, length);
+    }
+
+    void sync() override {
+        ensure_open();
+        parent_.sync();
+    }
+
+    uint64_t size() const override {
+        ensure_open();
+        return length_;
+    }
+
+    void close() noexcept override { open_ = false; }
+
+ private:
+    void ensure_open() const {
+        if (!open_) {
+            throw std::runtime_error("deepkv: device is closed");
+        }
+    }
+
+    void check(uint64_t offset, size_t length) const {
+        if (length == 0) {
+            return;
+        }
+        if (offset > length_ || length > length_ - offset) {
+            throw std::out_of_range("deepkv: I/O past end of reactor shard");
+        }
+    }
+
+    BlockDevice& parent_;
+    uint64_t base_ = 0;
+    uint64_t length_ = 0;
+    bool open_ = true;
+};
+
+// BlockDevice LogEngine already speaks, implemented as submit + poll on an IoQueue.
+class IoDevice final : public BlockDevice {
+ public:
+    IoDevice(IoQueue& queue, BlockDevice& backing) : queue_(queue), backing_(backing) {}
+
+    void read(uint64_t offset, void* buf, size_t length) const override {
+        if (length == 0) {
+            return;
+        }
+        wait(queue_.submit_read(offset, buf, length));
+    }
+
+    void write(uint64_t offset, const void* buf, size_t length) override {
+        if (length == 0) {
+            return;
+        }
+        wait(queue_.submit_write(offset, buf, length));
+    }
+
+    void sync() override { backing_.sync(); }
+    uint64_t size() const override { return backing_.size(); }
+    void close() noexcept override { backing_.close(); }
+
+ private:
+    void wait(uint64_t id) const {
+        for (;;) {
+            const std::optional<IoCompletion> done = queue_.poll();
+            if (!done) {
+                std::this_thread::yield();
+                continue;
+            }
+            if (done->id != id) {
+                throw std::runtime_error("deepkv: unexpected I/O completion");
+            }
+            if (done->status != 0) {
+                throw std::system_error(done->status, std::generic_category(), "deepkv: I/O completion");
+            }
+            return;
+        }
+    }
+
+    IoQueue& queue_;
+    BlockDevice& backing_;
+};
+
+uint64_t fnv1a(std::string_view key) {
+    uint64_t hash = 14695981039346656037ull;
+    for (unsigned char byte : key) {
+        hash ^= byte;
+        hash *= 1099511628211ull;
+    }
+    return hash;
 }
 
-void check_key(std::string_view key) {
-    if (key.empty() || key.size() > kMaxKeySize) {
-        throw std::invalid_argument("deepkv: key must be 1..65536 bytes");
+struct Shard {
+    std::unique_ptr<SliceDevice> slice;
+    std::unique_ptr<FileIoQueue> queue;
+    std::unique_ptr<IoDevice> io;
+    std::unique_ptr<LogEngine> engine;
+    std::mutex mu;
+    std::condition_variable cv;
+    std::queue<std::function<void()>> tasks;
+    bool stop = false;
+    std::thread thread;
+
+    ~Shard() { shutdown(); }
+
+    void start() { thread = std::thread([this] { loop(); }); }
+
+    void shutdown() {
+        {
+            std::lock_guard lock(mu);
+            stop = true;
+        }
+        cv.notify_one();
+        if (thread.joinable()) {
+            thread.join();
+        }
     }
+
+    void loop() {
+        for (;;) {
+            std::function<void()> task;
+            {
+                std::unique_lock lock(mu);
+                cv.wait(lock, [&] { return stop || !tasks.empty(); });
+                if (tasks.empty()) {
+                    return;
+                }
+                task = std::move(tasks.front());
+                tasks.pop();
+            }
+            task();
+        }
+    }
+};
+
+template <class F>
+auto dispatch(Shard& shard, F&& fn) -> decltype(fn()) {
+    using Result = decltype(fn());
+    std::promise<Result> promise;
+    auto future = promise.get_future();
+    {
+        std::lock_guard lock(shard.mu);
+        if (shard.stop) {
+            throw std::runtime_error("deepkv: engine is stopped");
+        }
+        shard.tasks.push([&] {
+            try {
+                if constexpr (std::is_void_v<Result>) {
+                    fn();
+                    promise.set_value();
+                } else {
+                    promise.set_value(fn());
+                }
+            } catch (...) {
+                promise.set_exception(std::current_exception());
+            }
+        });
+    }
+    shard.cv.notify_one();
+    return future.get();
 }
 
 }  // namespace
 
-Engine::Engine(BlockDevice& device, Options options) : device_(device) { recover(options); }
+struct Engine::Impl {
+    std::vector<std::unique_ptr<Shard>> shards;
+
+    Impl(BlockDevice& device, Engine::Options options) {
+        if (options.reactors == 0) {
+            throw std::invalid_argument("deepkv: reactors must be > 0");
+        }
+        if (device.size() / options.reactors == 0) {
+            throw std::invalid_argument("deepkv: device is smaller than the reactor count");
+        }
+        const uint64_t span = device.size() / options.reactors;
+        shards.reserve(options.reactors);
+        for (unsigned i = 0; i < options.reactors; ++i) {
+            const uint64_t base = span * i;
+            const uint64_t length = (i + 1 == options.reactors) ? device.size() - base : span;
+            auto shard = std::make_unique<Shard>();
+            shard->slice = std::make_unique<SliceDevice>(device, base, length);
+            shard->queue = std::make_unique<FileIoQueue>(*shard->slice);
+            shard->io = std::make_unique<IoDevice>(*shard->queue, *shard->slice);
+            shard->engine = std::make_unique<LogEngine>(*shard->io, LogEngine::Options{options.segment_size});
+            shards.push_back(std::move(shard));
+        }
+        for (const auto& shard : shards) {
+            shard->start();
+        }
+    }
+
+    ~Impl() {
+        for (auto& shard : shards) {
+            shard->shutdown();
+        }
+    }
+
+    std::size_t shard_for(std::string_view key) const { return static_cast<std::size_t>(fnv1a(key) % shards.size()); }
+};
+
+Engine::Engine(BlockDevice& device, Options options) : impl_(std::make_unique<Impl>(device, options)) {}
+
+Engine::~Engine() = default;
 
 void Engine::put(std::string_view key, std::string_view value) {
-    check_key(key);
-    if (value.size() > kMaxValueSize) {
-        throw std::invalid_argument("deepkv: value exceeds 1 MiB");
-    }
-    append(key, value, 0);
+    Shard& shard = *impl_->shards[impl_->shard_for(key)];
+    dispatch(shard, [&] { shard.engine->put(key, value); });
 }
 
 std::optional<std::string> Engine::get(std::string_view key) const {
-    check_key(key);
-    const auto it = index_.find(key);
-    if (it == index_.end()) {
-        return std::nullopt;
-    }
-    std::vector<std::byte> buf(it->second.length);
-    device_.read(it->second.offset, buf.data(), buf.size());
-    Record record;
-    size_t consumed = 0;
-    if (decode_record(buf, record, consumed) != DecodeStatus::kOk || consumed != buf.size()) {
-        corrupt("crc mismatch while reading");
-    }
-    return std::move(record.value);
+    Shard& shard = *impl_->shards[impl_->shard_for(key)];
+    return dispatch(shard, [&] { return shard.engine->get(key); });
 }
 
 bool Engine::erase(std::string_view key) {
-    check_key(key);
-    if (index_.find(key) == index_.end()) {
-        return false;
-    }
-    append(key, {}, kFlagTombstone);
-    return true;
+    Shard& shard = *impl_->shards[impl_->shard_for(key)];
+    return dispatch(shard, [&] { return shard.engine->erase(key); });
 }
 
-void Engine::flush() { device_.sync(); }
-
-void Engine::recover(const Options& options) {
-    if (auto existing = read_superblock(device_)) {
-        superblock_ = *existing;
-        if (superblock_.data_offset != kDataOffset || superblock_.segment_size < kMinSegmentSize) {
-            corrupt("unsupported superblock geometry");
-        }
-    } else {
-        format(options);
-    }
-    replay();
-}
-
-void Engine::format(const Options& options) {
-    if (options.segment_size < kMinSegmentSize) {
-        throw std::invalid_argument("deepkv: segment_size is too small");
-    }
-    if (device_.size() < kDataOffset || options.segment_size > device_.size() - kDataOffset) {
-        throw std::runtime_error("deepkv: device cannot hold the superblock plus one segment");
-    }
-    superblock_ = {};
-    superblock_.version = kSuperblockVersion;
-    superblock_.segment_size = options.segment_size;
-    superblock_.data_offset = kDataOffset;
-    superblock_.generation = 1;
-    superblock_.segments_opened = 0;
-    write_superblock_slot(device_, 0, superblock_);
-    write_superblock_slot(device_, 1, superblock_);
-}
-
-void Engine::replay() {
-    index_.clear();
-    have_append_point_ = false;
-    active_segment_ = 0;
-    const uint64_t segments = segment_count();
-    for (uint64_t id = 0; id < segments; ++id) {
-        const uint64_t base = segment_base(id);
-        const uint64_t end = base + superblock_.segment_size;
-        SegmentHeader header;
-        const SegmentState state = read_segment_header(device_, base, header);
-        if (state == SegmentState::kEmpty) {
-            if (!is_zero_range(base, end)) {
-                corrupt("non-zero bytes in an unopened segment");
-            }
-            active_segment_ = id;
-            have_append_point_ = false;
-            return;
-        }
-        if (state == SegmentState::kInvalid) {
-            if (!is_zero_range(base + kSegmentHeaderBytes, end)) {
-                corrupt("torn segment header with payload");
-            }
-            active_segment_ = id;
-            have_append_point_ = false;
-            return;
-        }
-        if (header.segment_id != id) {
-            corrupt("segment id mismatch");
-        }
-
-        uint64_t pos = base + kSegmentHeaderBytes;
-        bool sealed_slack = false;
-        while (pos + kRecordHeaderBytes <= end) {
-            std::array<std::byte, kRecordHeaderBytes> raw{};
-            device_.read(pos, raw.data(), raw.size());
-            const RecordHeader record_header = parse_header(raw);
-            if (record_header.magic == 0) {
-                if (!is_zero_range(pos, end)) {
-                    corrupt("hole in segment " + std::to_string(id));
-                }
-                if (next_segment_committed(id)) {
-                    sealed_slack = true;
-                    break;
-                }
-                active_segment_ = id;
-                append_offset_ = pos;
-                have_append_point_ = true;
-                return;
-            }
-
-            const bool lengths_ok =
-                record_header.magic == kRecordMagic && record_header.key_len > 0 &&
-                record_header.key_len <= kMaxKeySize && record_header.value_len <= kMaxValueSize &&
-                ((record_header.flags & kFlagTombstone) == 0 || record_header.value_len == 0);
-            uint64_t total = 0;
-            bool fits = false;
-            if (lengths_ok) {
-                total = static_cast<uint64_t>(kRecordHeaderBytes) + record_header.key_len +
-                        record_header.value_len;
-                fits = total <= end - pos;
-            }
-            bool applied = false;
-            if (fits) {
-                std::vector<std::byte> buf(static_cast<std::size_t>(total));
-                device_.read(pos, buf.data(), buf.size());
-                Record record;
-                size_t consumed = 0;
-                if (decode_record(buf, record, consumed) == DecodeStatus::kOk && consumed == total) {
-                    if ((record.flags & kFlagTombstone) != 0) {
-                        index_.erase(record.key);
-                    } else {
-                        index_.insert_or_assign(std::move(record.key),
-                                                IndexEntry{pos, static_cast<uint32_t>(total)});
-                    }
-                    pos += total;
-                    applied = true;
-                }
-            }
-            if (applied) {
-                continue;
-            }
-
-            const uint64_t suffix = fits ? pos + total : pos + kRecordHeaderBytes;
-            if (suffix > end || !is_zero_range(suffix, end) || next_segment_committed(id)) {
-                corrupt("record in segment " + std::to_string(id));
-            }
-            zero_range(pos, end);
-            active_segment_ = id;
-            append_offset_ = pos;
-            have_append_point_ = true;
-            return;
-        }
-        if (sealed_slack) {
-            continue;
-        }
-        // Segment is packed. The next iteration either replays the following
-        // segment or notices that this was the last one.
-        active_segment_ = id + 1;
-        have_append_point_ = false;
-    }
-}
-
-void Engine::append(std::string_view key, std::string_view value, uint32_t flags) {
-    const size_t total = record_bytes(key.size(), value.size());
-    ensure_room(total);
-    std::vector<std::byte> buf(total);
-    encode_record(buf, key, value, flags);
-    device_.write(append_offset_, buf.data(), buf.size());
-    if ((flags & kFlagTombstone) != 0) {
-        if (const auto it = index_.find(key); it != index_.end()) {
-            index_.erase(it);
-        }
-    } else {
-        index_.insert_or_assign(std::string(key),
-                                IndexEntry{append_offset_, static_cast<uint32_t>(total)});
-    }
-    append_offset_ += total;
-}
-
-void Engine::ensure_room(std::size_t needed) {
-    const uint64_t payload = superblock_.segment_size - kSegmentHeaderBytes;
-    if (needed > payload) {
-        throw std::invalid_argument("deepkv: record does not fit in a segment");
-    }
-    if (have_append_point_ && append_offset_ + needed <= segment_base(active_segment_) + superblock_.segment_size) {
-        return;
-    }
-    const uint64_t id = have_append_point_ ? active_segment_ + 1 : active_segment_;
-    open_segment(id);
-}
-
-void Engine::open_segment(uint64_t segment_id) {
-    if (segment_id >= segment_count()) {
-        throw std::runtime_error("deepkv: device full");
-    }
-    const uint64_t base = segment_base(segment_id);
-    write_segment_header(device_, base, segment_id);
-    superblock_.segments_opened = segment_id + 1;
-    superblock_.generation += 1;
-    const unsigned slot = static_cast<unsigned>((superblock_.generation - 1) % kSuperblockSlots);
-    write_superblock_slot(device_, slot, superblock_);
-    active_segment_ = segment_id;
-    append_offset_ = base + kSegmentHeaderBytes;
-    have_append_point_ = true;
-}
-
-uint64_t Engine::segment_count() const {
-    if (superblock_.segment_size == 0 || device_.size() < superblock_.data_offset) {
-        return 0;
-    }
-    return (device_.size() - superblock_.data_offset) / superblock_.segment_size;
-}
-
-uint64_t Engine::segment_base(uint64_t segment_id) const {
-    return superblock_.data_offset + segment_id * superblock_.segment_size;
-}
-
-bool Engine::next_segment_committed(uint64_t segment_id) const {
-    if (segment_id + 1 >= segment_count()) {
-        return false;
-    }
-    SegmentHeader header;
-    const SegmentState state = read_segment_header(device_, segment_base(segment_id + 1), header);
-    if (state == SegmentState::kValid) {
-        return true;
-    }
-    if (state == SegmentState::kInvalid) {
-        const uint64_t base = segment_base(segment_id + 1);
-        if (!is_zero_range(base + kSegmentHeaderBytes, base + superblock_.segment_size)) {
-            corrupt("torn segment header with payload");
-        }
-    }
-    return false;
-}
-
-bool Engine::is_zero_range(uint64_t begin, uint64_t end) const {
-    std::array<std::byte, 4096> buf{};
-    uint64_t pos = begin;
-    while (pos < end) {
-        const uint64_t n64 = std::min<uint64_t>(buf.size(), end - pos);
-        const size_t n = static_cast<size_t>(n64);
-        device_.read(pos, buf.data(), n);
-        for (size_t i = 0; i < n; ++i) {
-            if (buf[i] != std::byte{0}) {
-                return false;
-            }
-        }
-        pos += n;
-    }
-    return true;
-}
-
-void Engine::zero_range(uint64_t begin, uint64_t end) {
-    std::array<std::byte, 4096> zeros{};
-    uint64_t pos = begin;
-    while (pos < end) {
-        const uint64_t n64 = std::min<uint64_t>(zeros.size(), end - pos);
-        const size_t n = static_cast<size_t>(n64);
-        device_.write(pos, zeros.data(), n);
-        pos += n;
+void Engine::flush() {
+    for (auto& shard : impl_->shards) {
+        dispatch(*shard, [&] { shard->engine->flush(); });
     }
 }
 
