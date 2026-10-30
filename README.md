@@ -2,7 +2,7 @@
 
 deepkv is a userspace key-value store for raw NVMe that bypasses the kernel storage stack. Production I/O will be SPDK behind a single `BlockDevice` interface. This tree is still the file-backed stub (`FileBlockDevice`). `Engine` hashes each key onto a reactor thread; that thread owns one shard of the index and one `IoQueue` (a qpair stand-in the file backend completes inline). The default is one reactor, which is a single log over the whole device.
 
-The on-disk image is a dual-slot CRC'd superblock followed by fixed-size append segments of CRC'd records. Opening the engine replays the open tail; a checkpoint stored beside the superblock skips sealed segments. A torn tail record is still dropped. Segment GC is off unless `gc_live_percent` is set. `flush()` is for crash durability, not for read-after-write visibility. Values are limited to 1 MiB.
+The on-disk image is a dual-slot CRC'd superblock followed by fixed-size append segments of CRC'd records. Opening the engine replays the open tail; a checkpoint stored beside the superblock skips sealed segments. A torn tail record is still dropped. Segment GC is off unless `gc_live_percent` is set. A per-reactor value cache is off unless `value_cache_entries` is set. `scan(prefix)` returns every live key with that prefix, sorted; an empty prefix visits all live keys. `flush()` is for crash durability, not for read-after-write visibility. Values are limited to 1 MiB.
 
 ## Build and test
 

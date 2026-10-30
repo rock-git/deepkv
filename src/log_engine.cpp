@@ -43,6 +43,7 @@ LogEngine::LogEngine(BlockDevice& device, Options options) : device_(device) {
         throw std::invalid_argument("deepkv: gc_live_percent must be 0..100");
     }
     gc_live_percent_ = options.gc_live_percent;
+    value_cache_entries_ = options.value_cache_entries;
     if (!load_superblock()) {
         format(options);
     }
@@ -62,6 +63,7 @@ void LogEngine::put(std::string_view key, std::string_view value) {
         throw std::invalid_argument("deepkv: value exceeds 1 MiB");
     }
     append(key, value, 0);
+    cache_store(key, value);
     maybe_gc();
 }
 
@@ -71,13 +73,17 @@ std::optional<std::string> LogEngine::get(std::string_view key) const {
     if (it == index_.end()) {
         return std::nullopt;
     }
-    std::vector<std::byte> buf(it->second.length);
-    device_.read(it->second.offset, buf.data(), buf.size());
+    if (const auto hit = cache_find(key)) {
+        return hit;
+    }
+    std::vector<std::byte> buf(it->second.length());
+    device_.read(it->second.offset(), buf.data(), buf.size());
     Record record;
     size_t consumed = 0;
     if (decode_record(buf, record, consumed) != DecodeStatus::kOk || consumed != buf.size()) {
         corrupt("crc mismatch while reading");
     }
+    cache_store(key, record.value);
     return std::move(record.value);
 }
 
@@ -197,14 +203,14 @@ bool LogEngine::try_load_checkpoint() {
         std::string key(key_len, '\0');
         std::memcpy(key.data(), raw.data() + cursor, key_len);
         cursor += key_len;
-        entries.push_back({std::move(key), IndexEntry{offset, rec_len}});
+        entries.push_back({std::move(key), IndexEntry::make(offset, rec_len)});
     }
     const uint32_t actual = crc32(std::span<const std::byte>(raw.data() + 8, cursor - 8));
     if (actual != stored) {
         return false;
     }
     for (auto& entry : entries) {
-        const uint64_t slot = slot_of(entry.second.offset);
+        const uint64_t slot = slot_of(entry.second.offset());
         if (slot >= meta_.size()) {
             index_.clear();
             for (auto& meta : meta_) {
@@ -214,8 +220,8 @@ bool LogEngine::try_load_checkpoint() {
             return false;
         }
         index_.insert_or_assign(std::move(entry.first), entry.second);
-        meta_[static_cast<std::size_t>(slot)].live_bytes += entry.second.length;
-        meta_[static_cast<std::size_t>(slot)].used_bytes += entry.second.length;
+        meta_[static_cast<std::size_t>(slot)].live_bytes += entry.second.length();
+        meta_[static_cast<std::size_t>(slot)].used_bytes += entry.second.length();
     }
     return true;
 }
@@ -363,9 +369,9 @@ LogEngine::Tail LogEngine::replay_segment_records(uint64_t slot, bool apply) {
 void LogEngine::remember(std::string key, uint64_t offset, uint32_t length) {
     const uint64_t slot = slot_of(offset);
     if (const auto it = index_.find(key); it != index_.end()) {
-        meta_[static_cast<std::size_t>(slot_of(it->second.offset))].live_bytes -= it->second.length;
+        meta_[static_cast<std::size_t>(slot_of(it->second.offset()))].live_bytes -= it->second.length();
     }
-    index_.insert_or_assign(std::move(key), IndexEntry{offset, length});
+    index_.insert_or_assign(std::move(key), IndexEntry::make(offset, length));
     meta_[static_cast<std::size_t>(slot)].live_bytes += length;
 }
 
@@ -374,8 +380,9 @@ void LogEngine::forget(std::string_view key) {
     if (it == index_.end()) {
         return;
     }
-    meta_[static_cast<std::size_t>(slot_of(it->second.offset))].live_bytes -= it->second.length;
+    meta_[static_cast<std::size_t>(slot_of(it->second.offset()))].live_bytes -= it->second.length();
     index_.erase(it);
+    cache_drop(key);
 }
 
 void LogEngine::append(std::string_view key, std::string_view value, uint32_t flags) {
@@ -476,7 +483,7 @@ void LogEngine::maybe_gc() {
     } reset{gc_running_};
     std::vector<std::string> keys;
     for (const auto& [key, entry] : index_) {
-        if (slot_of(entry.offset) == *victim) {
+        if (slot_of(entry.offset()) == *victim) {
             keys.push_back(key);
         }
     }
@@ -514,7 +521,7 @@ void LogEngine::write_checkpoint() {
     uint32_t count = 0;
     const std::size_t budget = static_cast<std::size_t>(kSuperblockSlotBytes - kSuperblockBytes);
     for (const auto& [key, entry] : index_) {
-        const uint64_t slot = slot_of(entry.offset);
+        const uint64_t slot = slot_of(entry.offset());
         if (!meta_[static_cast<std::size_t>(slot)].sealed || meta_[static_cast<std::size_t>(slot)].sequence == 0 ||
             meta_[static_cast<std::size_t>(slot)].sequence > covered) {
             continue;
@@ -526,8 +533,8 @@ void LogEngine::write_checkpoint() {
         const std::size_t at = blob.size();
         blob.resize(at + need);
         store_u32(blob.data() + at, static_cast<uint32_t>(key.size()));
-        store_u32(blob.data() + at + 4, entry.length);
-        store_u64(blob.data() + at + 8, entry.offset);
+        store_u32(blob.data() + at + 4, entry.length());
+        store_u64(blob.data() + at + 8, entry.offset());
         std::memcpy(blob.data() + at + 16, key.data(), key.size());
         ++count;
     }
@@ -578,6 +585,59 @@ void LogEngine::zero_range(uint64_t begin, uint64_t end) {
         const size_t n = static_cast<size_t>(n64);
         device_.write(pos, zeros.data(), n);
         pos += n;
+    }
+}
+
+std::vector<std::string> LogEngine::scan(std::string_view prefix) const {
+    std::vector<std::string> keys;
+    for (const auto& [key, entry] : index_) {
+        (void)entry;
+        if (prefix.empty() || key.starts_with(prefix)) {
+            keys.push_back(key);
+        }
+    }
+    std::sort(keys.begin(), keys.end());
+    return keys;
+}
+
+std::optional<std::string> LogEngine::cache_find(std::string_view key) const {
+    if (value_cache_entries_ == 0) {
+        return std::nullopt;
+    }
+    for (std::size_t i = 0; i < value_cache_.size(); ++i) {
+        if (value_cache_[i].first != key) {
+            continue;
+        }
+        if (i != 0) {
+            auto hit = std::move(value_cache_[i]);
+            value_cache_.erase(value_cache_.begin() + static_cast<std::ptrdiff_t>(i));
+            value_cache_.insert(value_cache_.begin(), std::move(hit));
+        }
+        return value_cache_.front().second;
+    }
+    return std::nullopt;
+}
+
+void LogEngine::cache_store(std::string_view key, std::string_view value) const {
+    if (value_cache_entries_ == 0) {
+        return;
+    }
+    cache_drop(key);
+    value_cache_.insert(value_cache_.begin(), {std::string(key), std::string(value)});
+    if (value_cache_.size() > value_cache_entries_) {
+        value_cache_.pop_back();
+    }
+}
+
+void LogEngine::cache_drop(std::string_view key) const {
+    if (value_cache_entries_ == 0) {
+        return;
+    }
+    for (auto it = value_cache_.begin(); it != value_cache_.end(); ++it) {
+        if (it->first == key) {
+            value_cache_.erase(it);
+            return;
+        }
     }
 }
 

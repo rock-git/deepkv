@@ -2,6 +2,7 @@
 
 #include "deepkv/file_io_queue.hpp"
 
+#include <algorithm>
 #include <condition_variable>
 #include <functional>
 #include <future>
@@ -215,6 +216,7 @@ struct Engine::Impl {
             LogEngine::Options log_options;
             log_options.segment_size = options.segment_size;
             log_options.gc_live_percent = options.gc_live_percent;
+            log_options.value_cache_entries = options.value_cache_entries;
             shard->engine = std::make_unique<LogEngine>(*shard->io, log_options);
             shards.push_back(std::move(shard));
         }
@@ -255,6 +257,16 @@ void Engine::flush() {
     for (auto& shard : impl_->shards) {
         dispatch(*shard, [&] { shard->engine->flush(); });
     }
+}
+
+std::vector<std::string> Engine::scan(std::string_view prefix) const {
+    std::vector<std::string> keys;
+    for (auto& shard : impl_->shards) {
+        auto part = dispatch(*shard, [&] { return shard->engine->scan(prefix); });
+        keys.insert(keys.end(), std::make_move_iterator(part.begin()), std::make_move_iterator(part.end()));
+    }
+    std::sort(keys.begin(), keys.end());
+    return keys;
 }
 
 }  // namespace deepkv

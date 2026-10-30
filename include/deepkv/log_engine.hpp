@@ -3,12 +3,15 @@
 #include "deepkv/block_device.hpp"
 #include "deepkv/superblock.hpp"
 
+#include <stdexcept>
+
 #include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace deepkv {
@@ -36,6 +39,8 @@ class LogEngine {
         // GC a sealed segment when live bytes * 100 < used bytes * this percent.
         // 0 disables GC. 100 reclaims a segment that has any dead bytes.
         unsigned gc_live_percent = 0;
+        // Recently read values kept in memory. 0 disables the cache.
+        unsigned value_cache_entries = 0;
     };
 
     explicit LogEngine(BlockDevice& device, Options options);
@@ -60,14 +65,36 @@ class LogEngine {
     [[nodiscard]] bool erase(std::string_view key);
     [[nodiscard]] bool del(std::string_view key) { return erase(key); }
 
+    // Live keys with this prefix, sorted. An empty prefix visits every live key.
+    // This is not a disk-ordered range scan.
+    [[nodiscard]] std::vector<std::string> scan(std::string_view prefix) const;
+
     // Durability across crash. Not required for Get to observe Put.
     void flush();
 
  private:
+    // 40-bit byte offset and 24-bit record length. The old layout was a uint64
+    // plus a uint32 and padded to 16 bytes.
     struct IndexEntry {
-        uint64_t offset = 0;
-        uint32_t length = 0;
+        static constexpr uint64_t kOffsetBits = 40;
+        static constexpr uint64_t kOffsetMask = (uint64_t{1} << kOffsetBits) - 1;
+        static constexpr uint32_t kLengthBits = 24;
+
+        uint64_t packed = 0;
+
+        [[nodiscard]] static IndexEntry make(uint64_t offset, uint32_t length) {
+            if (offset > kOffsetMask || length >= (uint32_t{1} << kLengthBits)) {
+                throw std::runtime_error("deepkv: index entry does not pack");
+            }
+            IndexEntry entry;
+            entry.packed = offset | (uint64_t{length} << kOffsetBits);
+            return entry;
+        }
+
+        [[nodiscard]] uint64_t offset() const { return packed & kOffsetMask; }
+        [[nodiscard]] uint32_t length() const { return static_cast<uint32_t>(packed >> kOffsetBits); }
     };
+    static_assert(sizeof(IndexEntry) == sizeof(uint64_t));
 
     struct Hasher {
         using is_transparent = void;
@@ -105,6 +132,9 @@ class LogEngine {
     void maybe_gc();
     void release_segment(uint64_t slot);
     void write_checkpoint();
+    [[nodiscard]] std::optional<std::string> cache_find(std::string_view key) const;
+    void cache_store(std::string_view key, std::string_view value) const;
+    void cache_drop(std::string_view key) const;
     [[nodiscard]] uint64_t segment_count() const;
     [[nodiscard]] uint64_t segment_base(uint64_t segment_id) const;
     [[nodiscard]] uint64_t slot_of(uint64_t offset) const;
@@ -116,6 +146,8 @@ class LogEngine {
     Superblock superblock_{};
     unsigned superblock_slot_ = 0;
     unsigned gc_live_percent_ = 0;
+    unsigned value_cache_entries_ = 0;
+    mutable std::vector<std::pair<std::string, std::string>> value_cache_;
     bool gc_running_ = false;
     uint64_t next_sequence_ = 1;
     uint64_t active_segment_ = 0;

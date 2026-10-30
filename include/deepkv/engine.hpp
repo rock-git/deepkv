@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace deepkv {
 
@@ -29,6 +30,8 @@ class Engine {
         unsigned reactors = 1;
         // 0 keeps GC off. Otherwise the same threshold as LogEngine::Options.
         unsigned gc_live_percent = 0;
+        // Per-reactor LRU of Get values. 0 disables it.
+        unsigned value_cache_entries = 0;
     };
 
     explicit Engine(BlockDevice& device, Options options);
@@ -45,6 +48,10 @@ class Engine {
     // Delete. `delete` is a C++ keyword, so the operation is erase; del is the same call.
     [[nodiscard]] bool erase(std::string_view key);
     [[nodiscard]] bool del(std::string_view key) { return erase(key); }
+
+    // Live keys with this prefix, sorted. An empty prefix visits every live key.
+    // Full sorted range scan is not a v1 goal; this walks the in-memory index.
+    [[nodiscard]] std::vector<std::string> scan(std::string_view prefix) const;
 
     // Durability across crash. Not required for Get to observe Put.
     void flush();
