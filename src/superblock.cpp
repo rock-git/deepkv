@@ -3,6 +3,7 @@
 #include "deepkv/crc32.hpp"
 #include "le.hpp"
 
+#include <algorithm>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -28,6 +29,7 @@ Superblock decode(std::span<const std::byte> bytes) {
     superblock.data_offset = load_u64(bytes.data() + 24);
     superblock.generation = load_u64(bytes.data() + 32);
     superblock.segments_opened = load_u64(bytes.data() + 40);
+    superblock.checkpoint_sequence = load_u64(bytes.data() + 56);
     return superblock;
 }
 
@@ -88,7 +90,10 @@ std::optional<Superblock> read_superblock(const BlockDevice& device) {
     return std::nullopt;
 }
 
-void write_superblock_slot(BlockDevice& device, unsigned slot, const Superblock& superblock) {
+void write_superblock_slot(BlockDevice& device,
+                           unsigned slot,
+                           const Superblock& superblock,
+                           std::span<const std::byte> checkpoint) {
     if (slot >= kSuperblockSlots) {
         throw std::invalid_argument("deepkv: superblock slot out of range");
     }
@@ -104,6 +109,13 @@ void write_superblock_slot(BlockDevice& device, unsigned slot, const Superblock&
     store_u64(slot_bytes.data() + 24, superblock.data_offset);
     store_u64(slot_bytes.data() + 32, superblock.generation);
     store_u64(slot_bytes.data() + 40, superblock.segments_opened);
+    store_u64(slot_bytes.data() + 56, superblock.checkpoint_sequence);
+    if (checkpoint.size() > kSuperblockSlotBytes - kSuperblockBytes) {
+        throw std::invalid_argument("deepkv: checkpoint does not fit in the superblock slot");
+    }
+    if (!checkpoint.empty()) {
+        std::copy(checkpoint.begin(), checkpoint.end(), slot_bytes.begin() + static_cast<std::ptrdiff_t>(kSuperblockBytes));
+    }
     const uint32_t sum = crc32_excluding(std::span<const std::byte>(slot_bytes.data(), kSuperblockBytes),
                                         kCrcOffset);
     store_u32(slot_bytes.data() + kCrcOffset, sum);

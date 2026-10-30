@@ -21,6 +21,8 @@ inline constexpr uint64_t kSegmentHeaderBytes = 64;
 
 struct SegmentHeader {
     uint64_t segment_id = 0;
+    // Monotonic order. Zero means a legacy segment ordered by its slot index.
+    uint64_t sequence = 0;
 };
 
 enum class SegmentState {
@@ -34,6 +36,6 @@ enum class SegmentState {
                                               uint64_t offset,
                                               SegmentHeader& out);
 
-void write_segment_header(BlockDevice& device, uint64_t offset, uint64_t segment_id);
+void write_segment_header(BlockDevice& device, uint64_t offset, uint64_t segment_id, uint64_t sequence = 0);
 
 }  // namespace deepkv
