@@ -1,0 +1,10 @@
+build/
+cmake-build-*/
+CMakeUserPresets.json
+.cache/
+compile_commands.json
+Testing/
+*.o
+*.a
+*.so
+*.dylib
