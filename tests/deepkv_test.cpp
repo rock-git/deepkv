@@ -417,3 +417,56 @@ TEST_F(EngineFixture, CorruptNewerSuperblockFallsBack) {
     ASSERT_TRUE(recovered.has_value());
     EXPECT_EQ(recovered->generation, 1u);
 }
+
+TEST_F(EngineFixture, IndexKeepsLatestPutAndDeleteAcrossRestart) {
+    constexpr int kKeys = 64;
+    auto key_of = [](int i) { return "k" + std::to_string(i); };
+    auto expect = [](int i) -> std::optional<std::string> {
+        if (i % 3 == 0) {
+            return std::nullopt;
+        }
+        if (i % 2 == 0) {
+            return "v1-" + std::to_string(i);
+        }
+        return "v0-" + std::to_string(i);
+    };
+
+    {
+        deepkv::FileBlockDevice device(path_, kDeviceSize);
+        deepkv::Engine engine(device);
+        for (int i = 0; i < kKeys; ++i) {
+            engine.put(key_of(i), "v0-" + std::to_string(i));
+        }
+        for (int i = 0; i < kKeys; i += 2) {
+            engine.put(key_of(i), "v1-" + std::to_string(i));
+        }
+        for (int i = 0; i < kKeys; i += 3) {
+            EXPECT_TRUE(engine.erase(key_of(i)));
+        }
+        EXPECT_FALSE(engine.del("missing"));
+        for (int i = 0; i < kKeys; ++i) {
+            EXPECT_EQ(engine.get(key_of(i)), expect(i));
+        }
+    }
+
+    {
+        deepkv::FileBlockDevice device(path_, kDeviceSize);
+        deepkv::Engine engine(device);
+        for (int i = 0; i < kKeys; ++i) {
+            EXPECT_EQ(engine.get(key_of(i)), expect(i));
+        }
+        EXPECT_TRUE(engine.del(key_of(1)));
+        EXPECT_FALSE(engine.erase(key_of(1)));
+        EXPECT_EQ(engine.get(key_of(1)), std::nullopt);
+        engine.put(key_of(0), "back");
+        EXPECT_EQ(engine.get(key_of(0)), std::optional<std::string>("back"));
+    }
+
+    deepkv::FileBlockDevice device(path_, kDeviceSize);
+    deepkv::Engine engine(device);
+    EXPECT_EQ(engine.get(key_of(0)), std::optional<std::string>("back"));
+    EXPECT_EQ(engine.get(key_of(1)), std::nullopt);
+    EXPECT_EQ(engine.get(key_of(2)), std::optional<std::string>("v1-2"));
+    EXPECT_EQ(engine.get(key_of(4)), std::optional<std::string>("v1-4"));
+    EXPECT_EQ(engine.get(key_of(5)), std::optional<std::string>("v0-5"));
+}
