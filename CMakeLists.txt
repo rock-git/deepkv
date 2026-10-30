@@ -84,7 +84,7 @@ if(BUILD_TESTING)
     set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(googletest)
 
-    add_executable(deepkv_tests tests/deepkv_test.cpp tests/reactor_test.cpp)
+    add_executable(deepkv_tests tests/deepkv_test.cpp tests/reactor_test.cpp tests/gc_test.cpp)
     target_link_libraries(deepkv_tests PRIVATE deepkv GTest::gtest_main)
     target_compile_options(deepkv_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
     if(DEEPKV_ENABLE_CLANG_TIDY)

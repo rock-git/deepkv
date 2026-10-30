@@ -27,6 +27,8 @@ class Engine {
         uint64_t segment_size = kDefaultSegmentSize;
         // Key-hash shards. Must match the count used when the device was first opened.
         unsigned reactors = 1;
+        // 0 keeps GC off. Otherwise the same threshold as LogEngine::Options.
+        unsigned gc_live_percent = 0;
     };
 
     explicit Engine(BlockDevice& device, Options options);

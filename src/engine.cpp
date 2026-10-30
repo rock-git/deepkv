@@ -212,7 +212,10 @@ struct Engine::Impl {
             shard->slice = std::make_unique<SliceDevice>(device, base, length);
             shard->queue = std::make_unique<FileIoQueue>(*shard->slice);
             shard->io = std::make_unique<IoDevice>(*shard->queue, *shard->slice);
-            shard->engine = std::make_unique<LogEngine>(*shard->io, LogEngine::Options{options.segment_size});
+            LogEngine::Options log_options;
+            log_options.segment_size = options.segment_size;
+            log_options.gc_live_percent = options.gc_live_percent;
+            shard->engine = std::make_unique<LogEngine>(*shard->io, log_options);
             shards.push_back(std::move(shard));
         }
         for (const auto& shard : shards) {

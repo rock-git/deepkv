@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 
 namespace deepkv {
 
@@ -23,7 +24,7 @@ namespace deepkv {
 //  40  u64 segments_opened
 //  48  u32 flags
 //  52  u32 reserved
-//  56  u64 reserved
+//  56  u64 checkpoint_sequence (0 = no checkpoint; blob follows the 64-byte header)
 
 inline constexpr uint32_t kSuperblockMagic = 0x53564B44u;  // 'D','K','V','S'
 inline constexpr uint32_t kSuperblockVersion = 1;
@@ -38,6 +39,9 @@ struct Superblock {
     uint64_t data_offset = kDataOffset;
     uint64_t generation = 0;
     uint64_t segments_opened = 0;
+    // Sealed segments with sequence <= this are described by the checkpoint blob
+    // in the same superblock slot (bytes 64..4095). Zero means full replay.
+    uint64_t checkpoint_sequence = 0;
 };
 
 enum class SlotState {
@@ -57,6 +61,10 @@ struct SlotRead {
 // Throws std::runtime_error when neither slot is valid and at least one is corrupt.
 [[nodiscard]] std::optional<Superblock> read_superblock(const BlockDevice& device);
 
-void write_superblock_slot(BlockDevice& device, unsigned slot, const Superblock& superblock);
+// `checkpoint` is copied to byte 64 of the slot. Empty leaves that region zero.
+void write_superblock_slot(BlockDevice& device,
+                           unsigned slot,
+                           const Superblock& superblock,
+                           std::span<const std::byte> checkpoint = {});
 
 }  // namespace deepkv
