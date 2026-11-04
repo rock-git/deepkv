@@ -87,7 +87,7 @@ class IoDevice final : public BlockDevice {
         wait(queue_.submit_write(offset, buf, length));
     }
 
-    void sync() override { backing_.sync(); }
+    void sync() override { queue_.sync(); }
     uint64_t size() const override { return backing_.size(); }
     void close() noexcept override { backing_.close(); }
 
@@ -124,7 +124,7 @@ uint64_t fnv1a(std::string_view key) {
 
 struct Shard {
     std::unique_ptr<SliceDevice> slice;
-    std::unique_ptr<FileIoQueue> queue;
+    std::unique_ptr<IoQueue> queue;
     std::unique_ptr<IoDevice> io;
     std::unique_ptr<LogEngine> engine;
     std::mutex mu;
@@ -204,14 +204,24 @@ struct Engine::Impl {
         if (device.size() / options.reactors == 0) {
             throw std::invalid_argument("deepkv: device is smaller than the reactor count");
         }
-        const uint64_t span = device.size() / options.reactors;
+        const uint64_t align = std::max<uint64_t>(1, device.io_alignment());
+        const uint64_t span_raw = device.size() / options.reactors;
+        const uint64_t span = (span_raw / align) * align;
+        if (span == 0) {
+            throw std::invalid_argument("deepkv: device is smaller than the reactor count");
+        }
+        auto* queues = dynamic_cast<IoQueueProvider*>(&device);
         shards.reserve(options.reactors);
         for (unsigned i = 0; i < options.reactors; ++i) {
             const uint64_t base = span * i;
             const uint64_t length = (i + 1 == options.reactors) ? device.size() - base : span;
             auto shard = std::make_unique<Shard>();
             shard->slice = std::make_unique<SliceDevice>(device, base, length);
-            shard->queue = std::make_unique<FileIoQueue>(*shard->slice);
+            if (queues != nullptr) {
+                shard->queue = queues->open_queue(base, length);
+            } else {
+                shard->queue = std::make_unique<FileIoQueue>(*shard->slice);
+            }
             shard->io = std::make_unique<IoDevice>(*shard->queue, *shard->slice);
             LogEngine::Options log_options;
             log_options.segment_size = options.segment_size;

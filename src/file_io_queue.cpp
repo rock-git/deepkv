@@ -14,6 +14,8 @@ uint64_t FileIoQueue::submit_write(uint64_t offset, const void* buf, size_t leng
     return push_success();
 }
 
+void FileIoQueue::sync() { device_.sync(); }
+
 std::optional<IoCompletion> FileIoQueue::poll() {
     if (ready_.empty()) {
         return std::nullopt;

@@ -9,6 +9,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # Hooks for a later CI job. Off by default so a plain configure stays quiet.
 option(DEEPKV_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(DEEPKV_ENABLE_CLANG_TIDY "Run clang-tidy on deepkv targets" OFF)
+# Default OFF: file-backend CI does not need SPDK, hugepages, or VFIO.
+option(DEEPKV_WITH_SPDK "Build the SPDK NVMe BlockDevice and IoQueue" OFF)
+set(DEEPKV_SPDK_PKG_CONFIG_PATH "" CACHE PATH "Directory containing spdk_nvme.pc")
 
 set(DEEPKV_SOURCES
     src/crc32.cpp
@@ -19,6 +22,7 @@ set(DEEPKV_SOURCES
     src/file_io_queue.cpp
     src/log_engine.cpp
     src/engine.cpp
+    src/spdk_nvme.cpp
 )
 
 # Usage requirements shared by the static and shared libraries.
@@ -37,6 +41,11 @@ function(deepkv_configure target)
     if(DEEPKV_ENABLE_CLANG_TIDY)
         set_target_properties(${target} PROPERTIES CXX_CLANG_TIDY "${DEEPKV_CLANG_TIDY}")
     endif()
+    if(DEEPKV_WITH_SPDK)
+        target_compile_definitions(${target} PUBLIC DEEPKV_WITH_SPDK=1)
+        target_link_libraries(${target} PUBLIC PkgConfig::SPDK_NVME)
+        target_include_directories(${target} SYSTEM PRIVATE ${SPDK_NVME_INCLUDE_DIRS})
+    endif()
 endfunction()
 
 if(DEEPKV_ENABLE_CLANG_TIDY)
@@ -44,6 +53,14 @@ if(DEEPKV_ENABLE_CLANG_TIDY)
 endif()
 
 find_package(Threads REQUIRED)
+
+if(DEEPKV_WITH_SPDK)
+    if(DEEPKV_SPDK_PKG_CONFIG_PATH)
+        set(ENV{PKG_CONFIG_PATH} "${DEEPKV_SPDK_PKG_CONFIG_PATH}:$ENV{PKG_CONFIG_PATH}")
+    endif()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(SPDK_NVME REQUIRED IMPORTED_TARGET spdk_nvme)
+endif()
 
 add_library(deepkv STATIC ${DEEPKV_SOURCES})
 deepkv_configure(deepkv)
@@ -84,7 +101,13 @@ if(BUILD_TESTING)
     set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(googletest)
 
-    add_executable(deepkv_tests tests/deepkv_test.cpp tests/reactor_test.cpp tests/gc_test.cpp tests/phase5_test.cpp)
+    add_executable(deepkv_tests
+        tests/deepkv_test.cpp
+        tests/reactor_test.cpp
+        tests/gc_test.cpp
+        tests/phase5_test.cpp
+        tests/spdk_test.cpp
+    )
     target_link_libraries(deepkv_tests PRIVATE deepkv GTest::gtest_main)
     target_compile_options(deepkv_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
     if(DEEPKV_ENABLE_CLANG_TIDY)

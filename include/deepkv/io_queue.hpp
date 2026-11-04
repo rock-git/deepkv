@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 
 namespace deepkv {
@@ -28,8 +29,23 @@ class IoQueue {
     virtual uint64_t submit_write(uint64_t offset, const void* buf, size_t length) = 0;
     virtual std::optional<IoCompletion> poll() = 0;
 
+    // Make previously completed writes durable. The file queue fsyncs; an NVMe
+    // queue issues a flush on its own qpair.
+    virtual void sync() = 0;
+
  protected:
     IoQueue() = default;
+};
+
+// Optional capability of a BlockDevice. The file backend does not implement it;
+// Engine then uses FileIoQueue. SpdkBlockDevice does, one qpair per reactor.
+class IoQueueProvider {
+ public:
+    virtual ~IoQueueProvider() = default;
+
+    // `byte_base`/`byte_length` are a window of the device. submit offsets are
+    // relative to `byte_base`.
+    virtual std::unique_ptr<IoQueue> open_queue(uint64_t byte_base, uint64_t byte_length) = 0;
 };
 
 }  // namespace deepkv
