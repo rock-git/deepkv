@@ -18,6 +18,7 @@ class FileIoQueue final : public IoQueue {
     uint64_t submit_read(uint64_t offset, void* buf, size_t length) override;
     uint64_t submit_write(uint64_t offset, const void* buf, size_t length) override;
     std::optional<IoCompletion> poll() override;
+    void sync() override;
 
  private:
     uint64_t push_success();

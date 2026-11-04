@@ -31,6 +31,10 @@ class BlockDevice {
 
     [[nodiscard]] virtual uint64_t size() const = 0;
 
+    // Granularity of reactor windows. File devices are byte-addressed (1).
+    // An NVMe namespace returns its sector size so shards do not share an LBA.
+    [[nodiscard]] virtual uint32_t io_alignment() const { return 1; }
+
     // Release the underlying device. Further I/O must fail.
     virtual void close() noexcept = 0;
 
