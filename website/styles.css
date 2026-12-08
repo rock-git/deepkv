@@ -13,8 +13,8 @@
   --code-ink: #f4efe6;
   --code-dim: #b7ab9c;
   --chip: #efe6d8;
-  --serif: "Newsreader", "Iowan Old Style", Palatino, "Palatino Linotype", Georgia, serif;
-  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --serif: "Newsreader", "Iowan Old Style", Palatino, "Palatino Linotype", "Noto Serif SC", "Songti SC", "SimSun", "WenQuanYi Micro Hei", Georgia, serif;
+  --mono: "IBM Plex Mono", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", "WenQuanYi Micro Hei", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   --measure: 44rem;
   --page: 44rem;
   --header: 4.25rem;
@@ -30,6 +30,11 @@ html {
   scroll-behavior: smooth;
   scroll-padding-top: 5.5rem;
   color-scheme: light;
+  background: var(--paper);
+}
+
+html.i18n-pending body {
+  visibility: hidden;
 }
 
 body {
@@ -121,6 +126,45 @@ a {
 
 .mast nav a:hover {
   color: var(--accent);
+}
+
+.lang-switch {
+  display: inline-flex;
+  align-items: baseline;
+  flex: none;
+  gap: 0.4rem;
+  margin-left: 1.15rem;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.lang-switch button {
+  margin: 0;
+  padding: 0.35rem 0.12rem;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+
+.lang-switch button:hover,
+.lang-switch button[aria-pressed="true"] {
+  color: var(--accent);
+}
+
+.lang-switch button[aria-pressed="true"] {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.28em;
+}
+
+.lang-sep {
+  color: var(--faint);
 }
 
 .hero,
@@ -591,6 +635,10 @@ pre code {
     scroll-padding-top: 8rem;
   }
 
+  .mast {
+    align-items: center;
+  }
+
   body {
     font-size: 1.05rem;
   }
@@ -628,6 +676,57 @@ pre code {
   .lede {
     font-size: 1.12rem;
   }
+
+  .mark {
+    order: 1;
+  }
+
+  .lang-switch {
+    order: 2;
+    margin-left: auto;
+  }
+
+  .lang-switch button {
+    padding: 0.45rem 0.15rem;
+  }
+
+  .mast nav {
+    order: 3;
+    flex-basis: 100%;
+    margin-left: 0;
+  }
+}
+
+html[lang="zh-CN"] body {
+  line-height: 1.75;
+}
+
+html[lang="zh-CN"] .hero h1,
+html[lang="zh-CN"] .sec h2 {
+  line-height: 1.22;
+  letter-spacing: 0;
+}
+
+html[lang="zh-CN"] .lede {
+  line-height: 1.65;
+}
+
+html[lang="zh-CN"] h3,
+html[lang="zh-CN"] .toc-name {
+  letter-spacing: 0;
+}
+
+html[lang="zh-CN"] .kicker,
+html[lang="zh-CN"] .btn,
+html[lang="zh-CN"] .mast nav a,
+html[lang="zh-CN"] .toc-note,
+html[lang="zh-CN"] .lang-switch,
+html[lang="zh-CN"] figcaption {
+  letter-spacing: 0.03em;
+}
+
+html[lang="zh-CN"] .plate .k {
+  letter-spacing: 0.06em;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -641,7 +740,8 @@ pre code {
     position: static;
   }
 
-  .btn {
+  .btn,
+  .lang-switch {
     display: none;
   }
 
