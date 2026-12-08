@@ -1,5 +1,7 @@
 # deepkv
 
+Project site: <https://rock-git.github.io/deepkv/>
+
 deepkv is a userspace key-value store for raw NVMe that bypasses the kernel storage stack. `Engine` hashes each key onto a reactor thread; that thread owns one shard of the index and one `IoQueue`. The default build uses a file-backed device so CI does not need NVMe, hugepages, or root. `-DDEEPKV_WITH_SPDK=ON` adds an NVMe backend: one qpair per reactor, byte offsets translated to LBAs. The default is one reactor, which is a single log over the whole device.
 
 The on-disk image is a dual-slot CRC'd superblock followed by fixed-size append segments of CRC'd records. Opening the engine replays the open tail; a checkpoint stored beside the superblock skips sealed segments. A torn tail record is still dropped. Segment GC is off unless `gc_live_percent` is set. A per-reactor value cache is off unless `value_cache_entries` is set. `scan(prefix)` returns every live key with that prefix, sorted; an empty prefix visits all live keys. `flush()` is for crash durability, not for read-after-write visibility. Values are limited to 1 MiB.

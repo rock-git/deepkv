@@ -1,0 +1,600 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>deepkv — a userspace key-value store for raw NVMe</title>
+  <meta name="description" content="deepkv is a C++20 key-value store: a Bitcask-style append log and an in-memory hash index, on a file or on raw NVMe through SPDK.">
+  <meta name="theme-color" content="#f6f1e7">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="canonical" href="https://rock-git.github.io/deepkv/">
+  <meta property="og:title" content="deepkv">
+  <meta property="og:description" content="A userspace C++20 key-value store. Append log, hash index, file or raw NVMe.">
+  <meta property="og:url" content="https://rock-git.github.io/deepkv/">
+  <meta property="og:type" content="website">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:ital,wght@0,400;0,500;1,400&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,450;1,6..72,560&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="mast">
+    <a class="mark" href="#top">deepkv <span>v0.1.0</span></a>
+    <nav aria-label="Page">
+      <a href="#premise">Premise</a>
+      <a href="#path">Path</a>
+      <a href="#image">Image</a>
+      <a href="#interface">API</a>
+      <a href="#build">Build</a>
+      <a href="#status">Status</a>
+      <a href="https://github.com/rock-git/deepkv">Source</a>
+    </nav>
+  </header>
+
+  <main id="content">
+    <div class="hero" id="top">
+      <div>
+        <p class="kicker">Userspace C++20 · version 0.1.0</p>
+        <h1>A log on the device.<br>An index in memory.</h1>
+        <p class="lede">deepkv stores keys by appending records and remembering where the latest one lives. The device can be <em>a file</em>, or a raw NVMe namespace opened with SPDK.</p>
+        <div class="actions">
+          <a class="btn solid" href="#premise">Read the manual</a>
+          <a class="btn" href="https://github.com/rock-git/deepkv">GitHub</a>
+        </div>
+        <ul class="facts">
+          <li><span>01</span> Bitcask-style append log</li>
+          <li><span>02</span> Hash index, one entry per key</li>
+          <li><span>03</span> File, or raw NVMe</li>
+        </ul>
+      </div>
+
+      <figure class="plate">
+        <div class="plate-scroll" tabindex="0" aria-label="Diagram of the in-memory index pointing at the latest record">
+          <svg viewBox="0 0 640 390" role="img" aria-labelledby="heroTitle heroDesc">
+            <title id="heroTitle">Index points at the latest record</title>
+            <desc id="heroDesc">A hash map keeps one offset per live key. Older copies stay in the append log until they are discarded. A zero magic marks the unwritten tail.</desc>
+            <defs>
+              <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse">
+                <path d="M0 7 L7 0" stroke="#d9d0c3" stroke-width="1"/>
+              </pattern>
+            </defs>
+            <text class="k" x="0" y="14">IN MEMORY</text>
+            <text class="s" x="108" y="14">one live entry per key</text>
+
+            <rect class="soft" x="0" y="28" width="292" height="58"/>
+            <text class="t" x="14" y="52">user:7</text>
+            <text class="s" x="14" y="72">older offset · 24-bit length</text>
+
+            <rect class="live" x="0" y="96" width="292" height="64"/>
+            <text class="t" x="14" y="122">user:42</text>
+            <text class="em" x="210" y="122">live</text>
+            <text class="s" x="14" y="144">40-bit offset of the latest record</text>
+
+            <rect class="box" x="0" y="170" width="292" height="58"/>
+            <text class="t" x="14" y="194">user:99</text>
+            <text class="s" x="14" y="214">erased · absent from the index</text>
+
+            <text class="s" x="0" y="258">The entry is one uint64:</text>
+            <text class="t" x="0" y="280">length in the high 24 bits,</text>
+            <text class="t" x="0" y="300">byte offset in the low 40.</text>
+            <text class="s" x="0" y="332">A later put replaces the entry.</text>
+            <text class="s" x="0" y="350">The old record stays on disk.</text>
+
+            <text class="k" x="348" y="14">ON THE DEVICE</text>
+            <rect class="soft" x="348" y="28" width="292" height="44"/>
+            <text class="t" x="362" y="46">segment header</text>
+            <text class="s" x="362" y="64">DKVG · 64 bytes · CRC</text>
+
+            <rect class="soft" x="348" y="80" width="292" height="52"/>
+            <text class="t" x="362" y="102">user:42 = lynn</text>
+            <text class="s" x="362" y="120">superseded · still on the log</text>
+
+            <rect class="box" x="348" y="140" width="292" height="48"/>
+            <text class="t" x="362" y="168">user:7 = ok</text>
+
+            <rect class="live" x="348" y="196" width="292" height="56"/>
+            <text class="t" x="362" y="220">user:42 = ada</text>
+            <text class="s" x="362" y="240">the record get reads</text>
+
+            <rect class="ghost" x="348" y="260" width="292" height="48"/>
+            <text class="t" x="362" y="280">magic 0</text>
+            <text class="s" x="362" y="298">unwritten tail</text>
+
+            <path class="arrow" d="M292 128 H324 V224 H348"/>
+            <path class="arrow" d="M340 218 L348 224 L340 230"/>
+          </svg>
+        </div>
+        <figcaption><b>FIG. 01</b><span>Put appends. The index moves. Get reads the record the index names. Not a trace from a running engine.</span></figcaption>
+      </figure>
+    </div>
+
+    <div class="toc-wrap">
+      <p class="kicker">Contents</p>
+      <ol class="toc">
+        <li><a href="#premise"><span class="toc-num">01</span><span class="toc-name">Premise</span><span class="toc-note">Why a log</span></a></li>
+        <li><a href="#path"><span class="toc-num">02</span><span class="toc-name">Path</span><span class="toc-note">Reactors and queues</span></a></li>
+        <li><a href="#image"><span class="toc-num">03</span><span class="toc-name">Image</span><span class="toc-note">Slots, segments, records</span></a></li>
+        <li><a href="#interface"><span class="toc-num">04</span><span class="toc-name">Interface</span><span class="toc-note">Put, get, erase, scan</span></a></li>
+        <li><a href="#build"><span class="toc-num">05</span><span class="toc-name">Build</span><span class="toc-note">File, then SPDK</span></a></li>
+        <li><a href="#status"><span class="toc-num">06</span><span class="toc-name">Status</span><span class="toc-note">What 0.1.0 contains</span></a></li>
+      </ol>
+    </div>
+
+    <section class="sec" id="premise">
+      <header class="sec-h">
+        <p class="num">01</p>
+        <h2>The kernel is optional.</h2>
+      </header>
+      <div class="prose">
+        <p>deepkv is a userspace key-value store for a raw device. <code>Engine</code> hashes each key onto a reactor thread. That thread owns one shard of the index and one <code>IoQueue</code>, and it is the only thread that appends to its log. The default is one reactor, which is a single log over the whole device.</p>
+        <p>The default build talks to a file, so continuous integration does not need NVMe, hugepages, or root. Configuring with <code>-DDEEPKV_WITH_SPDK=ON</code> adds a second backend: one queue pair per reactor, byte offsets translated to logical blocks. The record layout does not change.</p>
+        <p>A put does not rewrite a page in place. It appends a CRC’d record and updates an in-memory map of key to offset and length. A get reads that record back. An erase appends a tombstone with an empty value and drops the key. <code>flush</code> makes the log durable across a crash. It is not what makes a put visible to a later get: once <code>put</code> returns, the write has completed.</p>
+        <p>Values are at most 1 MiB. Keys are 1 to 65536 bytes. Segment garbage collection stays off unless <code>gc_live_percent</code> is set. A per-reactor cache of get values stays off unless <code>value_cache_entries</code> is set.</p>
+      </div>
+    </section>
+
+    <section class="sec" id="path">
+      <header class="sec-h">
+        <p class="num">02</p>
+        <h2>One key, one reactor.</h2>
+      </header>
+      <div class="spread">
+        <div class="prose">
+          <p>Callers use <code>put</code>, <code>get</code>, <code>erase</code>, <code>scan</code>, and <code>flush</code>. They do not choose a reactor. The key is hashed with FNV-1a and the digest is reduced modulo the reactor count. Work for one key stays on that thread. Different keys on different reactors run concurrently. The caller waits for the reactor to finish the operation.</p>
+          <p>Each reactor is a byte window of a shared device. The window length is the device size divided by the reactor count, rounded down to <code>io_alignment</code>. A file is byte-addressed, so the alignment is 1. An NVMe namespace reports its sector size, so two shards never share a logical block. The last window extends to the end of the device. Open the same device again with the same reactor count.</p>
+          <p>The engine does not own the device. The device has to outlive the engine.</p>
+          <p>Under the log, I/O is an <code>IoQueue</code>: submit a read or write, poll a completion, and <code>sync</code> for durability. The file queue performs the I/O inside submit and parks a success for poll. Errors throw from submit and do not enqueue a completion. The SPDK queue uses the same shape on its own qpair. Both finish the transfer before submit returns. The interface still allows a later queue that completes in the background, without changing put and get.</p>
+          <p><code>LogEngine</code> sees a synchronous <code>BlockDevice</code>. That blocking contract is deliberate. After <code>write</code> returns, a later <code>read</code> of those bytes must observe them. <code>sync</code> is only for power loss. On a file that is <code>fsync</code>. On NVMe it is a flush on that reactor’s qpair.</p>
+        </div>
+        <figure class="plate">
+          <div class="plate-scroll" tabindex="0" aria-label="Diagram of engine, reactors, and the two device backends">
+            <svg viewBox="0 0 640 520" role="img" aria-labelledby="pathTitle pathDesc">
+              <title id="pathTitle">From the engine API to a file or an NVMe qpair</title>
+              <desc id="pathDesc">Engine hashes a key onto a reactor. Each reactor has a thread, a log, and an I/O queue. The file queue writes a FileBlockDevice. The SPDK queue writes one qpair.</desc>
+              <rect class="box" x="16" y="12" width="608" height="72"/>
+              <text class="k" x="32" y="36">ENGINE</text>
+              <text class="t" x="32" y="58">put · get · erase · scan · flush</text>
+              <text class="s" x="300" y="58">caller does not pick a reactor</text>
+              <path class="arrow" d="M320 84 V112"/>
+              <path class="arrow" d="M314 104 L320 112 L326 104"/>
+              <text class="s" x="332" y="104">FNV-1a(key) mod N</text>
+
+              <rect class="live" x="16" y="124" width="192" height="108"/>
+              <text class="k" x="28" y="148">REACTOR 0</text>
+              <text class="t" x="28" y="172">one thread</text>
+              <text class="s" x="28" y="192">LogEngine</text>
+              <text class="s" x="28" y="210">index + append log</text>
+
+              <rect class="box" x="224" y="124" width="192" height="108"/>
+              <text class="k" x="236" y="148">REACTOR 1</text>
+              <text class="t" x="236" y="172">own window</text>
+              <text class="s" x="236" y="192">own IoQueue</text>
+              <text class="s" x="236" y="210">concurrent with 0</text>
+
+              <rect class="box" x="432" y="124" width="192" height="108"/>
+              <text class="k" x="444" y="148">REACTOR N−1</text>
+              <text class="t" x="444" y="172">takes the tail</text>
+              <text class="s" x="444" y="192">aligned to sector</text>
+              <text class="s" x="444" y="210">N = 1 uses all bytes</text>
+
+              <path class="line" d="M112 232 V258 H320 V274"/>
+              <path class="line" d="M320 232 V274"/>
+              <path class="line" d="M528 232 V258 H320"/>
+
+              <rect class="box" x="16" y="274" width="608" height="64"/>
+              <text class="k" x="32" y="298">IOQUEUE</text>
+              <text class="t" x="32" y="320">submit · poll · sync</text>
+              <text class="s" x="250" y="320">offsets are bytes, relative to the window</text>
+
+              <path class="arrow" d="M180 338 V366"/>
+              <path class="arrow" d="M174 358 L180 366 L186 358"/>
+              <path class="arrow" d="M460 338 V366"/>
+              <path class="arrow" d="M454 358 L460 366 L466 358"/>
+
+              <rect class="soft" x="16" y="372" width="292" height="124"/>
+              <text class="k" x="32" y="396">FILE · DEFAULT</text>
+              <text class="t" x="32" y="420">FileIoQueue</text>
+              <text class="s" x="32" y="440">I/O runs inside submit</text>
+              <text class="s" x="32" y="458">FileBlockDevice</text>
+              <text class="s" x="32" y="476">sync is fsync</text>
+
+              <rect class="live" x="332" y="372" width="292" height="124"/>
+              <text class="k" x="348" y="396">SPDK · OPTIONAL</text>
+              <text class="t" x="348" y="420">SpdkQueue, one qpair</text>
+              <text class="s" x="348" y="440">bytes split into LBAs</text>
+              <text class="s" x="348" y="458">DMA bounce buffer</text>
+              <text class="s" x="348" y="476">sync is an NVMe flush</text>
+            </svg>
+          </div>
+          <figcaption><b>FIG. 02</b><span>Two backends, one engine. SPDK is compiled in only with <code>-DDEEPKV_WITH_SPDK=ON</code>.</span></figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="sec" id="image">
+      <header class="sec-h">
+        <p class="num">03</p>
+        <h2>Two slots, then a log of segments.</h2>
+      </header>
+      <div class="prose">
+        <p>Every reactor window is its own image. It starts with two 4 KiB superblock slots. A write updates one of them. On open, the valid slot with the highest generation wins, so a torn write of the newer slot falls back to the previous one. If neither slot is valid and at least one is corrupt, open throws.</p>
+        <p>The logical header is 64 bytes, little-endian. Its CRC32 is ISO-HDLC, computed with the CRC field forced to zero. Magic is <code>DKVS</code>, version 1. The data region begins at byte 8192. Bytes 64 through 4095 of the slot may hold a checkpoint.</p>
+      </div>
+
+      <figure class="plate">
+        <div class="plate-scroll" tabindex="0" aria-label="Diagram of superblock slots and segments">
+          <svg viewBox="0 0 640 300" role="img" aria-labelledby="diskTitle diskDesc">
+            <title id="diskTitle">One reactor window on the device</title>
+            <desc id="diskDesc">Two 4 KiB superblock slots, then fixed-size segments. The drawing is not to scale: a segment is 2 MiB by default.</desc>
+            <text class="k" x="0" y="16">ONE REACTOR WINDOW</text>
+            <text class="s" x="196" y="16">not to scale</text>
+
+            <text class="s" x="0" y="48">byte 0</text>
+            <text class="s" x="118" y="48">4096</text>
+            <text class="s" x="236" y="48">8192</text>
+            <text class="s" x="520" y="48">+ 2 MiB …</text>
+
+            <rect class="live" x="0" y="60" width="112" height="96"/>
+            <text class="t" x="10" y="84">slot 0</text>
+            <text class="s" x="10" y="104">4 KiB</text>
+            <text class="s" x="10" y="122">DKVS</text>
+            <text class="s" x="10" y="140">+ checkpoint</text>
+
+            <rect class="soft" x="118" y="60" width="112" height="96"/>
+            <text class="t" x="128" y="84">slot 1</text>
+            <text class="s" x="128" y="104">4 KiB</text>
+            <text class="s" x="128" y="122">previous</text>
+            <text class="s" x="128" y="140">generation</text>
+
+            <rect class="box" x="236" y="60" width="250" height="96"/>
+            <text class="t" x="248" y="84">segment 0</text>
+            <text class="s" x="248" y="104">64-byte DKVG header</text>
+            <text class="s" x="248" y="122">then packed records</text>
+            <text class="s" x="248" y="140">default size 2 MiB</text>
+
+            <rect class="soft" x="492" y="60" width="148" height="96"/>
+            <text class="t" x="504" y="84">segment 1…</text>
+            <text class="s" x="504" y="104">sealed, empty,</text>
+            <text class="s" x="504" y="122">or the open tail</text>
+
+            <rect class="box" x="0" y="186" width="200" height="88"/>
+            <text class="k" x="12" y="208">SLOT ZOOM</text>
+            <text class="t" x="12" y="232">64 B header</text>
+            <text class="s" x="12" y="252">CRC over those 64 bytes</text>
+
+            <rect class="live" x="200" y="186" width="220" height="88"/>
+            <text class="k" x="212" y="208">BYTES 64…4095</text>
+            <text class="t" x="212" y="232">checkpoint DKVC</text>
+            <text class="s" x="212" y="252">or zeros, if it does not fit</text>
+
+            <rect class="soft" x="430" y="186" width="210" height="88"/>
+            <text class="k" x="442" y="208">REPLAY</text>
+            <text class="t" x="442" y="232">sealed segments</text>
+            <text class="s" x="442" y="252">skipped when covered</text>
+          </svg>
+        </div>
+        <figcaption><b>FIG. 03</b><span>A write flips one superblock slot. Replay keeps the highest valid generation. The open tail is always read.</span></figcaption>
+      </figure>
+
+      <h3>Superblock header</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th class="n">Offset</th><th class="n">Type</th><th>Field</th><th>Meaning</th></tr>
+          </thead>
+          <tbody>
+            <tr><td class="n">0</td><td class="n">u32</td><td>magic</td><td><code>DKVS</code> (<code>0x53564B44</code>)</td></tr>
+            <tr><td class="n">4</td><td class="n">u32</td><td>version</td><td>1</td></tr>
+            <tr><td class="n">8</td><td class="n">u32</td><td>crc</td><td>CRC32 of the 64-byte header, this field zeroed</td></tr>
+            <tr><td class="n">12</td><td class="n">u32</td><td>header_bytes</td><td>64</td></tr>
+            <tr><td class="n">16</td><td class="n">u64</td><td>segment_size</td><td>fixed segment length; default 2 MiB</td></tr>
+            <tr><td class="n">24</td><td class="n">u64</td><td>data_offset</td><td>8192</td></tr>
+            <tr><td class="n">32</td><td class="n">u64</td><td>generation</td><td>highest wins</td></tr>
+            <tr><td class="n">40</td><td class="n">u64</td><td>segments_opened</td><td>count of segments this image has opened</td></tr>
+            <tr><td class="n">48</td><td class="n">u32</td><td>flags</td><td>written as zero</td></tr>
+            <tr><td class="n">52</td><td class="n">u32</td><td>reserved</td><td>zero</td></tr>
+            <tr><td class="n">56</td><td class="n">u64</td><td>checkpoint_sequence</td><td>0 means no checkpoint</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">All multi-byte integers are little-endian. A slot whose 64-byte header is all zeros is blank.</p>
+
+      <div class="prose">
+        <p>After the header, segments are fixed size. <code>segment_size</code> is used only when a shard is blank. An existing superblock keeps the size it was formatted with. Each segment begins with a 64-byte header, magic <code>DKVG</code>, then packed records. A sequence of zero means a legacy segment ordered by its slot index. Bytes 32 through 63 of the header are zero. The writer stores the sequence at byte 24 and leaves the flag word at byte 16 as zero.</p>
+      </div>
+
+      <h3>Segment header</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th class="n">Offset</th><th class="n">Type</th><th>Field</th></tr>
+          </thead>
+          <tbody>
+            <tr><td class="n">0</td><td class="n">u32</td><td>magic <code>DKVG</code> (<code>0x47564B44</code>)</td></tr>
+            <tr><td class="n">4</td><td class="n">u32</td><td>CRC32 of the 64-byte header, this field zeroed</td></tr>
+            <tr><td class="n">8</td><td class="n">u64</td><td>segment id</td></tr>
+            <tr><td class="n">16</td><td class="n">u32</td><td>flags, written as zero</td></tr>
+            <tr><td class="n">20</td><td class="n">u32</td><td>reserved, zero</td></tr>
+            <tr><td class="n">24</td><td class="n">u64</td><td>monotonic sequence</td></tr>
+            <tr><td class="n">32</td><td class="n">32 B</td><td>zero</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="prose">
+        <p>Records follow the segment header with no padding between them. A header whose magic is zero is the clean end of the log. A partial record at the tail, with only zeros after it, is discarded and the tail is treated as torn. A record that fails its magic, length, or CRC with non-zero bytes after it is corrupt, and open throws. <code>get</code> throws if the record the index names fails its CRC.</p>
+      </div>
+
+      <figure class="plate">
+        <div class="plate-scroll" tabindex="0" aria-label="Diagram of a record and the packed index entry">
+          <svg viewBox="0 0 640 360" role="img" aria-labelledby="recTitle recDesc">
+            <title id="recTitle">Record bytes and the packed index entry</title>
+            <desc id="recDesc">A 20-byte header, then key and value. The index stores a 40-bit offset and a 24-bit length. A tombstone has an empty value and removes the key.</desc>
+            <text class="k" x="0" y="16">RECORD · LITTLE-ENDIAN</text>
+            <rect class="live" x="0" y="32" width="128" height="64"/>
+            <text class="s" x="10" y="52">0 · u32</text>
+            <text class="t" x="10" y="76">magic DKV1</text>
+
+            <rect class="box" x="132" y="32" width="120" height="64"/>
+            <text class="s" x="142" y="52">4 · u32</text>
+            <text class="t" x="142" y="76">crc32</text>
+
+            <rect class="box" x="256" y="32" width="120" height="64"/>
+            <text class="s" x="266" y="52">8 · u32</text>
+            <text class="t" x="266" y="76">key_len</text>
+
+            <rect class="box" x="380" y="32" width="120" height="64"/>
+            <text class="s" x="390" y="52">12 · u32</text>
+            <text class="t" x="390" y="76">value_len</text>
+
+            <rect class="soft" x="504" y="32" width="136" height="64"/>
+            <text class="s" x="514" y="52">16 · u32</text>
+            <text class="t" x="514" y="76">flags</text>
+
+            <rect class="box" x="0" y="108" width="312" height="56"/>
+            <text class="s" x="12" y="130">20 · key_len bytes</text>
+            <text class="t" x="12" y="150">key</text>
+
+            <rect class="live" x="320" y="108" width="320" height="56"/>
+            <text class="s" x="332" y="130">then value_len bytes</text>
+            <text class="t" x="332" y="150">value · empty if tombstone</text>
+
+            <text class="k" x="0" y="204">INDEX ENTRY · ONE UINT64</text>
+            <rect class="soft" x="0" y="216" width="248" height="52"/>
+            <text class="s" x="12" y="236">bits 63…40</text>
+            <text class="t" x="12" y="256">record length</text>
+            <rect class="live" x="248" y="216" width="392" height="52"/>
+            <text class="s" x="260" y="236">bits 39…0</text>
+            <text class="t" x="260" y="256">byte offset of this record</text>
+
+            <rect class="box" x="0" y="288" width="640" height="52"/>
+            <text class="t" x="12" y="310">flag bit 0 set · tombstone</text>
+            <text class="s" x="12" y="328">append an empty value, then drop the key from the index</text>
+          </svg>
+        </div>
+        <figcaption><b>FIG. 04</b><span>CRC covers bytes from offset 8 through the end of the record. Magic zero means the log has ended, not that the record is corrupt.</span></figcaption>
+      </figure>
+
+      <h3>Record</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th class="n">Offset</th><th class="n">Type</th><th>Field</th></tr>
+          </thead>
+          <tbody>
+            <tr><td class="n">0</td><td class="n">u32</td><td>magic <code>DKV1</code> (<code>0x31564B44</code>). Zero means end of log.</td></tr>
+            <tr><td class="n">4</td><td class="n">u32</td><td>CRC32 of bytes <code>[8, end)</code></td></tr>
+            <tr><td class="n">8</td><td class="n">u32</td><td>key length, 1…65536</td></tr>
+            <tr><td class="n">12</td><td class="n">u32</td><td>value length, at most 1 MiB</td></tr>
+            <tr><td class="n">16</td><td class="n">u32</td><td>flags. Bit 0 is the tombstone.</td></tr>
+            <tr><td class="n">20</td><td></td><td>key bytes, then value bytes</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="prose">
+        <p>A checkpoint, magic <code>DKVC</code>, sits in the same superblock slot after the 64-byte header. It names keys whose records live in sealed segments, with each record’s offset and length, and the highest sequence it covers. On open, those sealed segments are skipped. The open tail is still replayed, so a torn tail is still dropped. If the blob would not fit in the remaining 4032 bytes, no checkpoint is written and the next open replays the segments. <code>flush</code> tries to write a checkpoint, then syncs the device. Opening a new segment clears the checkpoint sequence so the new tail cannot be skipped.</p>
+        <p>Segment GC is off when <code>gc_live_percent</code> is 0. Otherwise a sealed segment is rewritten when live bytes × 100 is less than used bytes × that percent. The value 100 reclaims a segment that has any dead bytes. GC runs on the reactor thread: it reads each live key, appends it again, then zeroes the victim. The value cache is separate. It is a per-reactor LRU of values returned by get, and only when <code>value_cache_entries</code> is non-zero.</p>
+      </div>
+
+      <h3>Checkpoint blob</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th class="n">Offset</th><th class="n">Type</th><th>Field</th></tr>
+          </thead>
+          <tbody>
+            <tr><td class="n">0</td><td class="n">u32</td><td>magic <code>DKVC</code> (<code>0x43564B44</code>)</td></tr>
+            <tr><td class="n">4</td><td class="n">u32</td><td>CRC32 of bytes <code>[8, end)</code></td></tr>
+            <tr><td class="n">8</td><td class="n">u32</td><td>number of entries</td></tr>
+            <tr><td class="n">12</td><td class="n">u32</td><td>zero</td></tr>
+            <tr><td class="n">16</td><td class="n">u64</td><td>covered sequence</td></tr>
+            <tr><td class="n">24</td><td></td><td>repeated: <code>u32</code> key length, <code>u32</code> record length, <code>u64</code> offset, key bytes</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="sec" id="interface">
+      <header class="sec-h">
+        <p class="num">04</p>
+        <h2>Five calls, and the device outlives them.</h2>
+      </header>
+      <div class="prose">
+        <p>A missing file is created and sized. An existing file is opened at its current length and is never truncated, so a restarted engine can replay it. <code>segment_size</code> matters only for a blank shard. <code>delete</code> is a C++ keyword, so the operation is <code>erase</code>. <code>del</code> is the same call.</p>
+      </div>
+      <pre><code><span class="cm">// file backend — no NVMe, hugepages, or root</span>
+#include "deepkv/engine.hpp"
+#include "deepkv/file_block_device.hpp"
+
+#include &lt;iostream&gt;
+
+int main() {
+    deepkv::FileBlockDevice device("dev.img", 64ull &lt;&lt; 20);
+
+    deepkv::Engine::Options options;
+    options.reactors = 1;              <span class="cm">// must match the count used to format</span>
+    options.segment_size = 2ull &lt;&lt; 20; <span class="cm">// blank device only</span>
+    <span class="cm">// options.gc_live_percent = 50;   // 0 leaves segment GC off</span>
+    <span class="cm">// options.value_cache_entries = 1024;</span>
+
+    deepkv::Engine engine(device, options); <span class="cm">// device outlives engine</span>
+
+    engine.put("user:42", "ada");
+    if (auto value = engine.get("user:42")) {
+        std::cout &lt;&lt; *value &lt;&lt; '\n'; <span class="cm">// visible without flush()</span>
+    }
+
+    for (const auto&amp; key : engine.scan("user:")) {
+        <span class="cm">// live keys with this prefix, sorted</span>
+    }
+
+    engine.erase("user:42"); <span class="cm">// Engine::del is the same call</span>
+    engine.flush();          <span class="cm">// crash durability, not visibility</span>
+}</code></pre>
+
+      <div class="prose">
+        <p><code>scan</code> walks each reactor’s in-memory index and merges the keys. An empty prefix visits every live key. It is not a disk-ordered range scan. A full sorted range scan is not a v1 goal. An empty key, a key past 64 KiB, or a value past 1 MiB throws <code>std::invalid_argument</code>. A full device throws <code>std::runtime_error</code>. A reactor count of zero, or a device smaller than the reactor count, is rejected up front.</p>
+      </div>
+
+      <pre><code><span class="cm">// SPDK backend — build with -DDEEPKV_WITH_SPDK=ON</span>
+#include "deepkv/engine.hpp"
+#include "deepkv/spdk_nvme.hpp"
+
+auto device = deepkv::open_spdk_namespace("0000:01:00.0"); <span class="cm">// nsid 0: first active</span>
+deepkv::Engine::Options options;
+options.reactors = 4; <span class="cm">// one qpair per reactor</span>
+deepkv::Engine engine(*device, options);</code></pre>
+
+      <ul class="limits">
+        <li><b>Key</b><span>1 to 65536 bytes. Empty keys throw.</span></li>
+        <li><b>Value</b><span>At most 1 MiB. An empty value is allowed. A tombstone’s value is empty.</span></li>
+        <li><b>Visibility</b><span><code>get</code> observes <code>put</code> when <code>put</code> returns. <code>flush</code> is for a crash.</span></li>
+        <li><b>Scan</b><span>Sorted live keys with a prefix, from the memory index.</span></li>
+        <li><b>Ownership</b><span>The engine does not own the <code>BlockDevice</code>.</span></li>
+        <li><b>Reopen</b><span>Use the same reactor count the image was formatted with.</span></li>
+      </ul>
+    </section>
+
+    <section class="sec" id="build">
+      <header class="sec-h">
+        <p class="num">05</p>
+        <h2>File first. SPDK when you mean it.</h2>
+      </header>
+      <div class="prose">
+        <p>The build needs CMake 3.20 or newer, Ninja, and a C++20 compiler. GoogleTest is fetched at configure time. <code>deepkv</code> is the static library and <code>deepkv_shared</code> is the shared library. Both are named <code>libdeepkv</code>. The project version is 0.1.0.</p>
+      </div>
+      <pre><code>cmake -B build -G Ninja
+cmake --build build
+ctest --test-dir build --output-on-failure</code></pre>
+      <div class="prose">
+        <p><code>cmake -B build</code> does not look for SPDK. The file-backend tests do not need hugepages, VFIO, or root. <code>-DDEEPKV_ENABLE_SANITIZERS=ON</code> and <code>-DDEEPKV_ENABLE_CLANG_TIDY=ON</code> are reserved for CI and are off by default.</p>
+        <p><code>deepkv_bench</code> is a small YCSB-style subset on the file backend: load N keys, then a run split evenly between reads and updates. <code>ctest</code> runs a 100-record smoke of the same binary. This repository does not publish a throughput number. The optional fio invocation in the README measures the filesystem, not the engine.</p>
+      </div>
+      <pre><code>cmake --build build --target deepkv_bench
+./build/deepkv_bench --records 100000 --ops 100000 --value-bytes 128
+
+<span class="cm"># filesystem baseline, not the KV engine</span>
+fio --name=deepkv-baseline --filename=/tmp/deepkv-fio.img --size=64M \
+  --rw=randrw --rwmixread=50 --bs=128 --iodepth=1 --ioengine=psync --direct=0</code></pre>
+
+      <h3>SPDK NVMe</h3>
+      <div class="prose">
+        <p>SPDK 23.01 or newer must provide <code>pkg-config spdk_nvme</code>. <code>open_spdk_namespace</code> returns a <code>BlockDevice</code>. Pass it to <code>Engine</code> the same way as a <code>FileBlockDevice</code>. Each reactor opens its own qpair on that namespace. Byte reads and writes are split into logical blocks through a DMA bounce buffer. An edge that does not fill a sector is read-modify-written so the rest of that sector, inside this window, is preserved.</p>
+      </div>
+
+      <figure class="plate">
+        <div class="plate-scroll" tabindex="0" aria-label="Diagram of byte offsets translated to NVMe logical blocks">
+          <svg viewBox="0 0 640 340" role="img" aria-labelledby="spdkTitle spdkDesc">
+            <title id="spdkTitle">Byte offset to LBA on one qpair</title>
+            <desc id="spdkDesc">A reactor window base is added to the byte offset, then divided by the sector size. Unaligned edges use a bounce buffer and a read-modify-write. Sync flushes that qpair.</desc>
+            <text class="k" x="0" y="16">THIS REACTOR’S QPAIR</text>
+
+            <rect class="box" x="0" y="32" width="300" height="52"/>
+            <text class="s" x="12" y="52">byte offset in the window</text>
+            <text class="t" x="12" y="72">absolute = base + offset</text>
+
+            <path class="arrow" d="M150 84 V108"/>
+            <path class="arrow" d="M144 100 L150 108 L156 100"/>
+
+            <rect class="live" x="0" y="112" width="300" height="70"/>
+            <text class="t" x="12" y="138">LBA = absolute / sector</text>
+            <text class="s" x="12" y="160">skip = absolute mod sector</text>
+
+            <path class="arrow" d="M150 182 V206"/>
+            <path class="arrow" d="M144 198 L150 206 L156 198"/>
+
+            <rect class="soft" x="0" y="210" width="64" height="56"/>
+            <text class="s" x="10" y="242">skip</text>
+            <rect class="live" x="64" y="210" width="172" height="56"/>
+            <text class="t" x="78" y="242">user bytes</text>
+            <rect class="soft" x="236" y="210" width="64" height="56"/>
+            <text class="s" x="248" y="242">tail</text>
+
+            <text class="s" x="0" y="290">Partial edges: read the LBA, copy, write it back.</text>
+            <text class="s" x="0" y="310">sync() → namespace flush on this qpair.</text>
+
+            <rect class="box" x="360" y="32" width="280" height="250"/>
+            <text class="k" x="376" y="56">NAMESPACE</text>
+            <rect class="soft" x="376" y="72" width="52" height="36"/>
+            <rect class="soft" x="432" y="72" width="52" height="36"/>
+            <rect class="live" x="488" y="72" width="52" height="36"/>
+            <rect class="soft" x="544" y="72" width="52" height="36"/>
+            <text class="s" x="376" y="128">LBAs. Shards meet on a sector boundary.</text>
+
+            <text class="t" x="376" y="168">Userspace claim</text>
+            <text class="s" x="376" y="190">VFIO or UIO via SPDK</text>
+            <text class="s" x="376" y="210">setup.sh. Kernel nvme</text>
+            <text class="s" x="376" y="230">must not hold the drive.</text>
+            <text class="s" x="376" y="258">2 MiB hugepages.</text>
+          </svg>
+        </div>
+        <figcaption><b>FIG. 05</b><span>The log still speaks in bytes. Only the SPDK queue knows the sector size.</span></figcaption>
+      </figure>
+
+      <pre><code>export PKG_CONFIG_PATH=/path/to/spdk/lib/pkgconfig
+cmake -B build-spdk -G Ninja -DDEEPKV_WITH_SPDK=ON
+cmake --build build-spdk
+ctest --test-dir build-spdk --output-on-failure</code></pre>
+      <div class="prose">
+        <p>Without <code>DEEPKV_SPDK_PCI</code> the SPDK test skips. When that variable is a PCI address such as <code>0000:01:00.0</code>, the test reads the first 4 KiB and writes those same bytes back. Do not point it at a disk you cannot overwrite.</p>
+        <p>SPDK has to claim the drive. The kernel <code>nvme</code> driver must not be bound to it, and the process needs 2 MiB hugepages. <code>scripts/setup.sh</code> from an SPDK checkout is the supported bind path. Reset with <code>scripts/setup.sh reset</code>.</p>
+      </div>
+      <pre><code>echo 512 | sudo tee /sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages
+sudo modprobe vfio-pci
+<span class="cm"># from an SPDK checkout; binds every NVMe device it finds unless you limit it</span>
+sudo PCI_ALLOWED="0000:01:00.0" scripts/setup.sh</code></pre>
+    </section>
+
+    <section class="sec" id="status">
+      <header class="sec-h">
+        <p class="num">06</p>
+        <h2>What version 0.1.0 contains.</h2>
+      </header>
+      <div class="prose">
+        <p>The tree is the file engine, then sharding, recovery, and an optional NVMe backend. Nothing below is a performance claim.</p>
+      </div>
+      <ul class="status">
+        <li><b>Phase 0</b><span>File-backed block device and the append-log put and get path.</span></li>
+        <li><b>Phase 1</b><span>Dual-slot superblock, fixed segments, replay that drops a torn tail.</span></li>
+        <li><b>Phase 2</b><span><code>erase</code> and <code>del</code>, plus the YCSB-style <code>deepkv_bench</code>.</span></li>
+        <li><b>Phase 3</b><span>Reactor shards and <code>IoQueue</code>. The file queue completes inline.</span></li>
+        <li><b>Phase 4</b><span>Segment GC, off by default, and a checkpoint beside the superblock.</span></li>
+        <li><b>Phase 5</b><span>Packed index entry, optional value cache, and prefix <code>scan</code>.</span></li>
+        <li><b>SPDK</b><span>Optional NVMe <code>BlockDevice</code>. One qpair per reactor. Byte offsets become LBAs.</span></li>
+      </ul>
+      <div class="prose">
+        <p>A few bounds are part of this version, not a list of work to do later. The block API is synchronous. GC and the value cache do nothing until their options are set. A checkpoint that does not fit in the superblock slot is skipped. <code>scan</code> sorts keys from memory; it does not walk the log in order. The process that opened the device is the process that uses it.</p>
+        <p>Source, headers, and tests: <a href="https://github.com/rock-git/deepkv">github.com/rock-git/deepkv</a>.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="colophon">
+    <span>deepkv 0.1.0 · C++20</span>
+    <span>On-disk layout from <code>include/deepkv</code></span>
+    <a href="https://github.com/rock-git/deepkv">github.com/rock-git/deepkv</a>
+  </footer>
+</body>
+</html>
